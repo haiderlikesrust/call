@@ -1,20 +1,42 @@
 // Where callouts come from.
 // - pump.fun's mint-positions feed is the main source: every current holder's callout on the coin, newest first,
 //   with everything a reward depends on (dev flag, low quality, account id, squad, followers, account age).
+// - gmgn also lists FOMO theses on the coin (platforms=fomo). That is the right channel: see fomoApi.ts, which reads
+//   them through this file's gmgn connection and allowance.
 // - gmgn is the backup: it lists every callout on the coin, holders or not, so it catches callouts the feed lacks
 //   and sees non-holders the moment they call out. It is skipped whenever it does not answer. Its follower counts
 //   are often stale, so a callout only gmgn has is judged on pump.fun's /callout/{id} and account overview.
 // Both sites only answer browser-like clients, so requests carry Chrome's TLS fingerprint (impit).
 import { Impit } from 'impit';
 import { config } from './config.ts';
+import type { Platform } from './constants.ts';
 
+/** One post, from either channel. A pump.fun callout unless `platform` says otherwise. */
 export interface Row {
   calloutId: string; wallet: string; userId: string; username: string; avatar: string | null;
   thesis: string; likes: number; followers: number; accountCreatedAt: number | null; createdAt: number;
   isDev: boolean; isGroup: boolean; isPumpUser: boolean; lowQuality: boolean;
+  /** Set for an update on a callout: `<calloutId>/<updateId>`, and for a FOMO thesis: `fomo:<id>`. Absent for the callout itself. */
+  key?: string;
+  /** The channel. Absent means pump.fun. */
+  platform?: Platform;
+}
+/** Asked about a post while it waits to be paid. Both channels answer these. */
+export interface Presence {
+  /** False once the post is gone from its channel. Throws when the channel does not answer. */
+  exists(id: string): Promise<boolean>;
+  /** The author's followers on that channel; null when unknown. */
+  followers(wallet: string): Promise<number | null>;
 }
 /** One callout as gmgn lists it. `calloutId` is pump.fun's own id. */
-export interface Listed { calloutId: string; wallet: string; createdAt: number; thesis: string; likes: number; username: string; avatar: string | null; followers: number }
+export interface Listed { calloutId: string; wallet: string; createdAt: number; thesis: string; likes: number; username: string; avatar: string | null; followers: number; key?: string }
+
+/**
+ * What one reward is for. pump.fun gives a wallet one callout per coin; calling the coin out again means posting an
+ * update on it. Each update is its own event, with its own time and text, and is judged like a new callout (the
+ * per-account cooldown and one-in-line rule still apply). `calloutId` stays the parent callout's id.
+ */
+export const eventKey = (x: { calloutId: string; key?: string }): string => x.key ?? x.calloutId;
 /** The callout as pump.fun has it. `userId` is the pump.fun account, shared by all of one person's wallets. */
 export interface Detail { calloutId: string; wallet: string; userId: string; isDev: boolean; isGroup: boolean; username: string; avatar: string | null }
 export interface Overview { followers: number; isPumpUser: boolean; banned: boolean; isGroup: boolean; username: string; avatar: string | null }
@@ -25,7 +47,7 @@ export type Account = Detail & Pick<Overview, 'followers' | 'isPumpUser' | 'bann
 export interface Fed { listed: Listed; row: Row | null }
 
 export interface Source {
-  /** pump.fun's feed: current holders' callouts, newest first, 50 a page. Throws when pump.fun does not answer. */
+  /** pump.fun's feed: current holders' callouts and their updates, by callout date, 50 holders a page. Throws when pump.fun does not answer. */
   positions(page: number): Promise<{ items: Fed[]; hasMore: boolean }>;
   /** gmgn: every callout on the coin from the last day, newest first; null while gmgn is not answering. */
   callouts(): Promise<Listed[] | null>;
@@ -41,16 +63,16 @@ export interface Source {
 }
 
 const DAY = 86_400_000;
-const when = (v: unknown): number => {
+export const when = (v: unknown): number => {
   if (typeof v === 'number') return v;
   if (typeof v !== 'string' || !v) return 0;
   const n = /^\d+$/.test(v) ? Number(v) : Date.parse(v);
   return Number.isFinite(n) ? n : 0;
 };
-const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '');
-const https = (v: unknown): string | null => (typeof v === 'string' && v.startsWith('https://') ? v : null);
-const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '');
+export const https = (v: unknown): string | null => (typeof v === 'string' && v.startsWith('https://') ? v : null);
+export const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export function parseListed(it: any, coinMint: string): Listed | null {
@@ -85,6 +107,27 @@ export function parsePosition(p: any, coinMint: string): Fed | null {
   } : null;
   return { listed, row };
 }
+/**
+ * A position's callout and every update on it that the feed carried (read with updatesLimit, newest first). Each is
+ * its own event: the update's id, time and text, the author's profile as for the callout.
+ */
+export function parsePositionEvents(p: any, coinMint: string): Fed[] {
+  const base = parsePosition(p, coinMint);
+  if (!base) return [];
+  const out: Fed[] = [base];
+  const updates: any[] = Array.isArray(p.callout?.updates) ? p.callout.updates : [];
+  for (const u of updates) {
+    const createdAt = when(u?.createdAt);
+    if (!UUID.test(u?.id ?? '') || !createdAt || u.parentMessageId) continue;
+    const key = `${base.listed.calloutId}/${u.id}`;
+    const thesis = text(u.content, 280), likes = Number(u.likeCount) || 0;
+    out.push({
+      listed: { ...base.listed, key, createdAt, thesis, likes },
+      row: base.row ? { ...base.row, key, createdAt, thesis, likes } : null,
+    });
+  }
+  return out;
+}
 /** pump.fun's `/callout/{id}`. Only trusted when it is the same callout, on this coin, by this wallet. */
 export function parseDetail(body: any, l: Listed, coinMint: string): Detail | null {
   const c = body?.callout;
@@ -114,11 +157,12 @@ export function toRow(l: Listed, a: Account | null): Row {
     calloutId: l.calloutId, wallet: l.wallet, userId: a?.userId ?? l.wallet, username: a?.username || l.username, avatar: a ? a.avatar : l.avatar,
     thesis: l.thesis, likes: l.likes, followers: a?.followers ?? l.followers, accountCreatedAt: null, createdAt: l.createdAt,
     isDev: a?.isDev ?? false, isGroup: a?.isGroup ?? false, isPumpUser: a?.isPumpUser ?? true, lowQuality: a?.banned ?? false,
+    ...(l.key ? { key: l.key } : {}),
   };
 }
 
 /** Spaces calls evenly under a per-minute allowance, and holds them all when a site says to wait. */
-class Lane {
+export class Lane {
   private next = 0;
   private readonly gap: number;
   constructor(perMinute: number) { this.gap = 60_000 / perMinute; }
@@ -137,11 +181,26 @@ const BROWSER = { accept: 'application/json, text/plain, */*', 'accept-language'
 const PUMP = { ...BROWSER, origin: 'https://pump.fun', referer: 'https://pump.fun/' };
 const GMGN = { ...BROWSER, referer: 'https://gmgn.ai/' };
 
+export type Lanes = Record<'positions' | 'gmgn' | 'callout' | 'overview', Lane>;
+/** pump.fun allows 60 a minute on the feed; the overview states no limit, so it gets a cautious 30. */
+export const mainLanes = (): Lanes => ({ positions: new Lane(50), gmgn: new Lane(40), callout: new Lane(50), overview: new Lane(30) });
+
+export interface SourceOpts {
+  /** The coin to read. */
+  mint: string;
+  /** Rate limits, shared by every source handed the same object (the launchpad's coins share one set). */
+  lanes?: Lanes;
+  /** Read gmgn as a backup. On by default. */
+  gmgn?: boolean;
+  everyMs?: number;
+}
+
 export class LiveSource implements Source {
   health = { ok: true, note: 'starting', remaining: null as number | null };
-  readonly everyMs = config.pollMs;
-  // pump.fun allows 60 a minute on the feed; the overview states no limit, so it gets a cautious 30.
-  private readonly lanes = { positions: new Lane(50), gmgn: new Lane(40), callout: new Lane(50), overview: new Lane(30) };
+  readonly everyMs: number;
+  readonly mint: string;
+  private readonly lanes: Lanes;
+  private readonly useGmgn: boolean;
   /** Why gmgn was last skipped, or null while it answers. */
   backup: string | null = null;
   /** One reused connection: a steady browser-like client, not a new handshake per call. */
@@ -149,11 +208,18 @@ export class LiveSource implements Source {
   private refused = 0;
   private readonly overviews = new Map<string, { at: number; o: Overview }>();
 
+  constructor(o: SourceOpts) {
+    this.mint = o.mint;
+    this.lanes = o.lanes ?? mainLanes();
+    this.useGmgn = o.gmgn ?? true;
+    this.everyMs = o.everyMs ?? 10_000;
+  }
+
   /**
    * Per-callout pump.fun lookups never queue behind a pause it asked for: they fail at once and the caller asks
    * again on its next round, so one slow site cannot stall intake. Feed and gmgn reads wait their turn.
    */
-  private async get(lane: keyof LiveSource['lanes'], url: string, headers: Record<string, string>): Promise<{ status: number; body: any }> {
+  private async get(lane: keyof Lanes, url: string, headers: Record<string, string>): Promise<{ status: number; body: any }> {
     const l = this.lanes[lane];
     if ((lane === 'callout' || lane === 'overview') && l.wait() > 2_000) throw new Error(`pump.fun ${lane}: pausing ${Math.ceil(l.wait() / 1000)}s`);
     await l.turn();
@@ -181,10 +247,10 @@ export class LiveSource implements Source {
 
   async positions(page: number): Promise<{ items: Fed[]; hasMore: boolean }> {
     try {
-      const q = new URLSearchParams({ sortBy: 'LATEST', withThesis: 'true', includeProfile: 'true', updatesLimit: '0', pageSize: '50', page: String(page) });
-      const { body } = await this.get('positions', `${config.pumpFrontendBase}/mint-positions/${config.coinMint}?${q}`, PUMP);
+      const q = new URLSearchParams({ sortBy: 'LATEST', withThesis: 'true', includeProfile: 'true', updatesLimit: '10', pageSize: '50', page: String(page) });
+      const { body } = await this.get('positions', `${config.pumpFrontendBase}/mint-positions/${this.mint}?${q}`, PUMP);
       if (!Array.isArray(body?.positions)) throw new Error('pump.fun feed: unexpected answer');
-      const items = body.positions.map((p: any) => parsePosition(p, config.coinMint)).filter((x: Fed | null): x is Fed => x !== null);
+      const items: Fed[] = body.positions.flatMap((p: any) => parsePositionEvents(p, this.mint));
       this.health = { ...this.health, ok: true, note: this.backup ? `live; gmgn backup off (${this.backup})` : 'live' };
       return { items, hasMore: body.hasMore === true && body.positions.length > 0 };
     } catch (e) {
@@ -193,22 +259,34 @@ export class LiveSource implements Source {
     }
   }
 
+  /**
+   * One page of gmgn's list for this coin: pump.fun callouts or FOMO theses, newest first, up to 100. Both share
+   * the gmgn lane, so however many coins are read, gmgn sees one steady reader.
+   */
+  async gmgnPage(platforms: 'pump' | 'fomo', cursor: string): Promise<{ list: any[]; next: string }> {
+    const q = new URLSearchParams({ from_app: 'gmgn', os: 'web', app_lang: 'en-US', chain: 'sol', token: this.mint, platforms, limit: '100' });
+    if (cursor) q.set('cursor', cursor);
+    const { body } = await this.get('gmgn', `${config.gmgnBase}/vas/api/v1/callout/token?${q}`, GMGN);
+    if (body?.code !== 0 || !Array.isArray(body.data?.list)) throw new Error(`gmgn: ${body?.message || 'unexpected answer'}`);
+    return { list: body.data.list, next: typeof body.data.next_cursor === 'string' ? body.data.next_cursor : '' };
+  }
+  /** How far ahead the gmgn lane is booked, in ms. */
+  gmgnWait(): number { return this.lanes.gmgn.wait(); }
+
   async callouts() {
+    if (!this.useGmgn) return null;
     try {
       const out: Listed[] = [];
       let cursor = '';
       let oldest = Date.now();
       for (let page = 0; page < 10; page++) {
-        const q = new URLSearchParams({ from_app: 'gmgn', os: 'web', app_lang: 'en-US', chain: 'sol', token: config.coinMint, platforms: 'pump', limit: '100' });
-        if (cursor) q.set('cursor', cursor);
-        const { body } = await this.get('gmgn', `${config.gmgnBase}/vas/api/v1/callout/token?${q}`, GMGN);
-        if (body?.code !== 0 || !Array.isArray(body.data?.list)) throw new Error(`gmgn: ${body?.message || 'unexpected answer'}`);
-        for (const it of body.data.list) {
-          const l = parseListed(it, config.coinMint);
+        const { list, next } = await this.gmgnPage('pump', cursor);
+        for (const it of list) {
+          const l = parseListed(it, this.mint);
           if (l) { out.push(l); oldest = Math.min(oldest, l.createdAt); }
         }
-        cursor = typeof body.data.next_cursor === 'string' ? body.data.next_cursor : '';
-        if (!cursor || body.data.list.length === 0 || Date.now() - oldest > DAY) break;
+        cursor = next;
+        if (!cursor || list.length === 0 || Date.now() - oldest > DAY) break;
       }
       if (this.backup) console.log('[gmgn] answering again');
       this.backup = null;
@@ -236,7 +314,7 @@ export class LiveSource implements Source {
   async account(l: Listed) {
     const { status, body } = await this.get('callout', `${config.pumpFrontendBase}/callout/${l.calloutId}`, PUMP);
     if (status === 404) return null;
-    const d = parseDetail(body, l, config.coinMint);
+    const d = parseDetail(body, l, this.mint);
     if (!d) throw new Error(`pump.fun callout ${l.calloutId.slice(0, 8)}: does not match gmgn`);
     const o = await this.overview(l.wallet, 60_000);
     if (!o) throw new Error(`pump.fun has no overview for ${l.wallet.slice(0, 6)}`);
