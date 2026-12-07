@@ -1,14 +1,19 @@
-// SQLite ledger. Ids from the pump.fun API are stored hashed so the ledger survives the
-// 24h purge of API data (Developer API Terms 8.7) without keeping the data itself.
+// SQLite ledger. Ids from the pump.fun and FOMO APIs are stored hashed so the ledger survives the
+// 24h purge of API data (pump.fun Developer API Terms 8.7) without keeping the data itself.
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { Pots } from './rewards.ts';
+import type { Platform } from './constants.ts';
+import type { Pots, Voices } from './rewards.ts';
 
 export type Status = 'maturing' | 'ready' | 'sending' | 'paid' | 'rejected' | 'expired';
 export interface Callout {
   id: string; callout_id: string | null; wallet: string; user_hash: string;
+  /** The channel it was posted on: a pump.fun callout or a FOMO thesis. */
+  platform: Platform;
+  /** The channel's gain when the hold ended. The reward is multiplied by it. */
+  gain: number;
   created_at: number; seen_at: number; status: Status; reason: string | null;
   username: string | null; avatar: string | null; thesis: string | null; likes: number | null;
   followers: number | null; api_at: number | null;
@@ -38,7 +43,8 @@ export class Store {
         created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL, status TEXT NOT NULL, reason TEXT,
         username TEXT, avatar TEXT, thesis TEXT, likes INTEGER, followers INTEGER, api_at INTEGER,
         min_balance TEXT NOT NULL, supply TEXT NOT NULL, score REAL NOT NULL DEFAULT 0, ready_at INTEGER,
-        amount TEXT, burn TEXT, payout_id INTEGER, paid_at INTEGER, attempts INTEGER NOT NULL DEFAULT 0);
+        amount TEXT, burn TEXT, payout_id INTEGER, paid_at INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
+        platform TEXT NOT NULL DEFAULT 'pump', gain REAL NOT NULL DEFAULT 1);
       CREATE INDEX IF NOT EXISTS ix_status ON callouts(status, ready_at);
       CREATE INDEX IF NOT EXISTS ix_wallet ON callouts(wallet, seen_at);
       CREATE INDEX IF NOT EXISTS ix_user ON callouts(user_hash, seen_at);
@@ -52,6 +58,10 @@ export class Store {
         id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, amount TEXT NOT NULL,
         to_reward TEXT NOT NULL, to_burn TEXT NOT NULL);
     `);
+    // Ledgers from before the second channel: every post in them was a pump.fun callout, paid at 1x.
+    const cols = new Set((this.db.prepare('PRAGMA table_info(callouts)').all() as { name: string }[]).map((c) => c.name));
+    if (!cols.has('platform')) this.db.exec("ALTER TABLE callouts ADD COLUMN platform TEXT NOT NULL DEFAULT 'pump'");
+    if (!cols.has('gain')) this.db.exec('ALTER TABLE callouts ADD COLUMN gain REAL NOT NULL DEFAULT 1');
   }
 
   get(k: string): string | null {
@@ -92,11 +102,22 @@ export class Store {
   byPayout(payoutId: number): Callout[] {
     return this.db.prepare('SELECT * FROM callouts WHERE payout_id = ?').all(payoutId) as unknown as Callout[];
   }
-  insert(c: Pick<Callout, 'id' | 'callout_id' | 'wallet' | 'user_hash' | 'created_at' | 'seen_at' | 'status' | 'reason' | 'username' | 'avatar' | 'thesis' | 'likes' | 'followers' | 'api_at' | 'min_balance' | 'supply' | 'score'>): void {
+  insert(c: Pick<Callout, 'id' | 'callout_id' | 'wallet' | 'user_hash' | 'created_at' | 'seen_at' | 'status' | 'reason' | 'username' | 'avatar' | 'thesis' | 'likes' | 'followers' | 'api_at' | 'min_balance' | 'supply' | 'score'> & Partial<Pick<Callout, 'platform' | 'gain'>>): void {
     this.db.prepare(`INSERT OR IGNORE INTO callouts
-      (id, callout_id, wallet, user_hash, created_at, seen_at, status, reason, username, avatar, thesis, likes, followers, api_at, min_balance, supply, score)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(c.id, c.callout_id, c.wallet, c.user_hash, c.created_at, c.seen_at, c.status, c.reason, c.username, c.avatar, c.thesis, c.likes, c.followers, c.api_at, c.min_balance, c.supply, c.score);
+      (id, callout_id, wallet, user_hash, created_at, seen_at, status, reason, username, avatar, thesis, likes, followers, api_at, min_balance, supply, score, platform, gain)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(c.id, c.callout_id, c.wallet, c.user_hash, c.created_at, c.seen_at, c.status, c.reason, c.username, c.avatar, c.thesis, c.likes, c.followers, c.api_at, c.min_balance, c.supply, c.score, c.platform ?? 'pump', c.gain ?? 1);
+  }
+  /**
+   * Voices per channel since `since`: distinct accounts with a post that counted (holding, in line, being paid or
+   * paid). Posts that were turned away add nothing, so accounts that do not qualify cannot move the gain.
+   */
+  voices(since: number): Voices {
+    const rows = this.db.prepare(`SELECT platform, COUNT(DISTINCT user_hash) AS n FROM callouts
+      WHERE seen_at >= ? AND status IN ('maturing', 'ready', 'sending', 'paid') GROUP BY platform`).all(since) as { platform: string; n: number }[];
+    const out: Voices = { pump: 0, fomo: 0 };
+    for (const r of rows) if (r.platform === 'pump' || r.platform === 'fomo') out[r.platform] = r.n;
+    return out;
   }
   patch(id: string, p: Partial<Callout>): void {
     const keys = Object.keys(p) as (keyof Callout)[];
@@ -104,7 +125,7 @@ export class Store {
     this.db.prepare(`UPDATE callouts SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`)
       .run(...keys.map((k) => p[k] ?? null), id);
   }
-  /** Latest rewarded-or-in-progress callout for this wallet or this pump.fun user. */
+  /** Latest rewarded-or-in-progress post for this wallet or this account, on either channel. */
   lastRewardedAt(wallet: string, userHash: string): number | null {
     const row = this.db.prepare(`SELECT MAX(seen_at) AS t FROM callouts
       WHERE (wallet = ? OR user_hash = ?) AND status IN ('maturing', 'ready', 'sending', 'paid')`).get(wallet, userHash) as { t: number | null };
@@ -163,7 +184,7 @@ export class Store {
     this.db.exec("UPDATE callouts SET status = 'expired', reason = 'rehearsal' WHERE status IN ('maturing', 'ready')");
   }
 
-  /** Drop everything that came from the pump.fun API and is older than 24h. */
+  /** Drop everything that came from the pump.fun and FOMO APIs and is older than 24h. */
   purge(now: number): void {
     this.db.prepare(`UPDATE callouts SET username = NULL, avatar = NULL, thesis = NULL, likes = NULL, followers = NULL,
       callout_id = CASE WHEN status IN ('maturing', 'ready', 'sending') THEN callout_id ELSE NULL END, api_at = NULL

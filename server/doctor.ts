@@ -1,8 +1,9 @@
 // npm run doctor: read-only preflight. Sends no transactions and prints no secrets.
 import { Connection, PublicKey } from '@solana/web3.js';
-import { OnlinePumpSdk, feeSharingConfigPda, isSolLikeQuoteMint } from '@pump-fun/pump-sdk';
-import { LAMPORTS, SOL_MINT, USDC_MINT, config, launchpad, mode, split } from './config.ts';
+import { DynamicBondingCurveClient, feeNumeratorToBps } from '@meteora-ag/dynamic-bonding-curve-sdk';
+import { LAMPORTS, SOL_MINT, USDC_MINT, config, fomo, launchpad, meteora, mode, rules, split } from './config.ts';
 import { keypair } from './chain.ts';
+import { Meteora, PROTOCOL_PCT, configProblems } from './launchpad/meteora.ts';
 import { Registry } from './launchpad/registry.ts';
 import { checkSettings, report } from './settings.ts';
 
@@ -19,10 +20,11 @@ const conn = new Connection(config.rpcUrl, 'confirmed');
 await check('RPC', async () => `slot ${await conn.getSlot()}${config.rpcUrl.includes('api.mainnet-beta') ? ' (public RPC: fine for testing, use a paid one live)' : ''}`);
 
 const key = launchpad.secret ? keypair(launchpad.secret) : null;
+const registry = new Registry(launchpad.dir);
 await check('launchpad wallet', async () => {
   if (!key) fail('set LAUNCHPAD_SECRET_KEY: a NEW wallet that only this site uses. Until then launches stay closed');
   const sol = (await conn.getBalance(key!.publicKey)) / LAMPORTS;
-  const held = Number(new Registry(launchpad.dir).solHeldForCoins()) / LAMPORTS;
+  const held = Number(registry.solHeldForCoins()) / LAMPORTS;
   const free = sol - held;
   if (free < config.minSolReserve) fail(`${key!.publicKey.toBase58()} has ${free.toFixed(4)} SOL of its own (${sol} in all, ${held} owed to coins). It needs ${config.minSolReserve}+ for network fees and new USDC accounts`);
   return `${key!.publicKey.toBase58()}, ${sol} SOL (${held} owed to coins)`;
@@ -36,21 +38,34 @@ await check('SOL to USDC route', async () => {
   return `${launchpad.minSwapSol} SOL is ${(Number(body.outAmount) / 1e6).toFixed(2)} USDC now`;
 });
 
+const configKey = meteora.config || registry.get('meteora_config');
+await check('Meteora config', async () => {
+  if (!configKey) fail('there is none yet. Run `npm run meteora:setup` to see it, then `npm run meteora:setup -- --send` to create it. Until then launches stay closed');
+  const cfg = await new DynamicBondingCurveClient(conn, 'confirmed').state.getPoolConfig(configKey!);
+  if (!cfg) fail(`${configKey} is not a Meteora config on this network`);
+  const wrong = key ? configProblems(cfg!, key.publicKey) : [];
+  if (wrong.length) fail(`${configKey}: ${wrong.join('; ')}`);
+  const fee = feeNumeratorToBps(cfg!.poolFees.baseFee.cliffFeeNumerator) / 100;
+  const note = fee === meteora.feeBps / 100 ? '' : ` (TRADE_FEE_BPS says ${meteora.feeBps / 100}%: the config decides, and it cannot be changed)`;
+  return `${configKey}, ${fee}% on every buy and sell${note}; Meteora keeps ${PROTOCOL_PCT}% of the fee`;
+});
+
 await check('platform coin', async () => {
   if (!launchpad.platformMint) fail(`set PLATFORM_MINT once the platform coin is launched through the site. Until then its ${split.platform}% share waits in the wallet`);
-  const mint = new PublicKey(launchpad.platformMint);
-  const curve = await new OnlinePumpSdk(conn as never).fetchBondingCurve(mint);
-  if (!isSolLikeQuoteMint(curve.quoteMint)) fail(`it is paired with ${curve.quoteMint.toBase58()}, not SOL`);
-  if (!curve.creator.equals(feeSharingConfigPda(mint))) fail('its fees do not go to a launchpad fee-sharing vault. Launch it through the site so its fees reach the launchpad wallet');
-  const listed = new Registry(launchpad.dir).coin(launchpad.platformMint);
-  if (!listed || listed.status !== 'live') fail('it is not in this site\'s registry. Launch it through the site, not on pump.fun directly');
-  return `${listed!.name} ($${listed!.symbol}), paired with SOL`;
+  const listed = registry.coin(launchpad.platformMint);
+  if (!listed || listed.status !== 'live') fail('it is not in this site\'s registry. Launch it through the site, so its fees reach the launchpad wallet');
+  if (listed!.venue === 'meteora') {
+    if (!configKey || !key) fail('it trades on Meteora, which needs the config and the launchpad wallet above');
+    if (!(await new Meteora(conn, listed!.config ?? configKey!).landed(new PublicKey(launchpad.platformMint), key!.publicKey))) fail('its Meteora curve was not found under the config it was launched with');
+  }
+  return `${listed!.name} ($${listed!.symbol}), on ${listed!.venue === 'meteora' ? 'Meteora' : 'pump.fun (launched before the move to Meteora)'}`;
 });
 
 await check('coins', async () => {
-  const reg = new Registry(launchpad.dir);
-  const live = reg.coins('live');
-  return `${live.length} launched here, ${reg.coins('pending').length} waiting to land, ${(Number(reg.feesSol()) / LAMPORTS).toFixed(4)} SOL claimed in fees`;
+  const live = registry.coins('live');
+  const old = live.filter((c) => c.venue === 'pump').length;
+  return `${live.length} launched here${old ? ` (${old} of them on pump.fun, from before the move)` : ''}, ${registry.coins('pending').length} waiting to land, ${(Number(registry.feesSol()) / LAMPORTS).toFixed(4)} SOL claimed in fees`;
 });
-console.log(`  split ${split.reward}% callers (in USDC) / ${split.burn}% buyback and burn / ${split.platform}% platform coin callers`);
+console.log(`  split ${split.reward}% the coin's voices (in USDC) / ${split.burn}% buyback and burn / ${split.platform}% the platform coin's voices`);
+console.log(`  channels: pump.fun callouts${fomo.enabled ? ' and FOMO theses (read from gmgn)' : ' only (FOMO_ENABLED=false)'}; the louder one is paid up to ${1 + rules.sideSwing}x, the quieter down to ${1 - rules.sideSwing}x`);
 process.exit(bad ? 1 : 0);

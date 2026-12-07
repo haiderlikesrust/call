@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { fmt, short, type CoinList } from './live.ts';
+import { fmt, share, short, type CoinList } from './live.ts';
 import { go, onLink } from './route.ts';
 import { CoinImage, Empty, SplitBar } from './ui.tsx';
 import { connect, signAndSend, useWallets, type Wallet, type WalletAccount } from './wallet.ts';
@@ -65,9 +65,8 @@ export function Launch({ list }: { list: CoinList | null }) {
       <a className="back" href="/" onClick={onLink}>← All coins</a>
       <div className="sec-head">
         <div>
-          <p className="kicker">New coin</p>
           <h1>Launch a coin</h1>
-          <p className="lede">It goes live on pump.fun, paired with SOL. You sign and pay in your own wallet; nothing is sent until you approve it there.</p>
+          <p className="sub">It goes live on Meteora, paired with SOL, with a <b>{list ? share(list.tradeFeePct) : '3%'} fee on every buy and sell</b> that pays the people who talk it up. You sign and pay in your own wallet; nothing is sent until you approve it there.</p>
         </div>
       </div>
       {closed && <Empty>{list.mode === 'demo' ? 'Launches are off in the demo. Everything else on the site works.' : 'Launches open soon.'}</Empty>}
@@ -91,27 +90,37 @@ export function Launch({ list }: { list: CoinList | null }) {
 
         <div className="launch-side">
           <div className="panel preview" aria-label="Preview">
-            <p className="panel-label">Preview</p>
-            <div className="card-top">
+            <p className="label">Preview</p>
+            <div className="preview-top">
               {image ? <img className="coin-img" src={image} alt="" width={56} height={56} style={{ width: 56, height: 56 }} /> : <CoinImage coin={{ image: '', symbol: f.symbol || '??', mint: f.name || 'new' }} size={56} />}
-              <div className="card-id">
-                <p className="card-name">{f.name || 'Your coin'}</p>
-                <p className="card-sym">${(f.symbol || 'TICKER').replace(/^\$/, '').toUpperCase()}<span>just now</span></p>
+              <div>
+                <p className="coin-name"><span>{f.name || 'Your coin'}</span><span className="tag tag-new">new</span></p>
+                <p className="coin-sub">${(f.symbol || 'TICKER').replace(/^\$/, '').toUpperCase()}{f.description ? ` · ${f.description}` : ''}</p>
               </div>
-              <span className="tag tag-new">new</span>
             </div>
-            {f.description && <p className="card-desc">{f.description}</p>}
             {list && <SplitBar split={list.split} platform={list.platform?.symbol} compact />}
           </div>
 
+          {list && (
+            <div className="panel">
+              <p className="label">What every coin here is launched with</p>
+              <ul className="terms">
+                <li>Fee on every buy and sell<b>{share(list.tradeFeePct)}</b></li>
+                <li>Supply, fixed for good<b>1,000,000,000</b></li>
+                <li>Liquidity when it graduates<b>locked</b></li>
+                <li>The louder side is paid up to<b>{(1 + list.sideSwing).toFixed(2)}×</b></li>
+              </ul>
+            </div>
+          )}
+
           <div className="panel">
-            <p className="panel-label">Wallet</p>
+            <p className="label">Wallet</p>
             {wallet
               ? <p>Launching from <b className="mono">{short(wallet.a.address)}</b> <button type="button" className="linkish" onClick={() => setWallet(null)} disabled={busy}>change</button></p>
               : wallets.length
                 ? <div className="row">{wallets.map((w) => <button type="button" key={w.name} className="btn btn-ghost" onClick={() => pick(w)} disabled={!!closed}><img src={w.icon} alt="" width="20" height="20" />{w.name}</button>)}</div>
                 : <p className="dim">No Solana wallet found in this browser. Install Phantom, Solflare or Backpack, then reload.</p>}
-            <p className="cost">Costs {list ? list.feeSol : '…'} SOL launch fee, about 0.02 SOL pump.fun charges to create the coin, and the network fee{buy > 0 ? `, plus ${fmt(buy, 4)} SOL for your first buy` : ''}. You cannot earn from your own coin's callouts.</p>
+            <p className="cost">Costs {list ? list.feeSol : '…'} SOL launch fee, about 0.03 SOL to create the coin's accounts on Solana, and the network fee{buy > 0 ? `, plus ${fmt(buy, 4)} SOL for your first buy (it pays the trading fee like any other buy)` : ''}. You cannot earn from posts about your own coin.</p>
             <button className="btn btn-big btn-wide" disabled={busy || !wallet || !!closed}>{STEP[step]}</button>
             {!wallet && !closed && !busy && <p className="dim hint">Connect a wallet above to launch.</p>}
             {error && <p className="bad" role="alert">{error}</p>}

@@ -11,12 +11,15 @@ const NUMBERS = [
   'POT_FLOOR_USDC', 'QUEUE_AGING_PER_HOUR', 'QUEUE_AGING_CAP', 'QUEUE_EXPIRY_DAYS', 'MIN_BURN_USDC', 'BURN_SLIPPAGE_BPS',
   'SWAP_SLIPPAGE_BPS', 'CLAIM_EVERY_MS', 'PRIORITY_MICROLAMPORTS', 'MIN_SOL_RESERVE',
   'LAUNCH_FEE_SOL', 'CALLER_PCT', 'BURN_PCT', 'PLATFORM_PCT', 'MIN_CLAIM_SOL', 'MIN_SWAP_SOL', 'MAX_DEV_BUY_SOL',
+  'TRADE_FEE_BPS', 'INITIAL_MCAP_SOL', 'MIGRATION_MCAP_SOL',
+  'FOMO_MIN_FOLLOWERS', 'FOMO_FRESH_MINUTES', 'SIDE_SWING', 'SIDE_WINDOW_HOURS', 'SIDE_PRIOR',
 ] as const;
-const URLS = ['RPC_URL', 'PUMP_FRONTEND_BASE', 'GMGN_BASE', 'JUPITER_BASE', 'SITE_URL', 'PUMP_IPFS_URL', 'X_URL'] as const;
-const CHOICES: Record<string, readonly string[]> = { LIVE_PAYOUTS: ['true', 'false'], DEMO: ['true', 'false'], TRUST_PROXY: ['true', 'false'] };
-const OTHER = ['LAUNCHPAD_SECRET_KEY', 'PLATFORM_MINT', 'EXCLUDE_WALLETS', 'HIDE_COINS', 'JUPITER_API_KEY', 'SITE_NAME', 'DATA_DIR', 'HOST'] as const;
-/** Settings from the Callout setup this site replaced. Nothing reads them any more. */
+const URLS = ['RPC_URL', 'PUMP_FRONTEND_BASE', 'GMGN_BASE', 'JUPITER_BASE', 'SITE_URL', 'X_URL'] as const;
+const CHOICES: Record<string, readonly string[]> = { LIVE_PAYOUTS: ['true', 'false'], DEMO: ['true', 'false'], TRUST_PROXY: ['true', 'false'], FOMO_ENABLED: ['true', 'false'] };
+const OTHER = ['LAUNCHPAD_SECRET_KEY', 'PLATFORM_MINT', 'METEORA_CONFIG', 'EXCLUDE_WALLETS', 'HIDE_COINS', 'JUPITER_API_KEY', 'SITE_NAME', 'DATA_DIR', 'HOST'] as const;
+/** Settings from the Callout and Holler setups this site replaced. Nothing reads them any more. */
 const RETIRED: Record<string, string> = {
+  PUMP_IPFS_URL: 'nothing: coins launch on Meteora and their metadata is hosted on this site (SITE_URL)',
   COIN_MINT: 'PLATFORM_MINT (the platform coin, launched through the launchpad)',
   TREASURY_SECRET_KEY: 'LAUNCHPAD_SECRET_KEY', TREASURY_PUBKEY: 'LAUNCHPAD_SECRET_KEY',
   ENABLE_LAUNCHPAD: 'nothing: the launchpad is the whole site', LAUNCHPAD_FEE_SOL: 'LAUNCH_FEE_SOL',
@@ -66,7 +69,7 @@ export function checkSettings(env: Record<string, string | undefined>): Findings
     const bare = k.replace(/^export\s+/, '').trim();
     if (bare !== k && known.has(bare)) out.errors.push(`"${k}" is not read: the name has extra spaces or "export". Write it as ${bare}=… with nothing around the name.`);
   }
-  for (const [k, now] of Object.entries(RETIRED)) if (get(k)) out.warnings.push(`${k} is from the old Callout setup and is no longer read. Use ${now}.`);
+  for (const [k, now] of Object.entries(RETIRED)) if (get(k)) out.warnings.push(`${k} is from an older setup and is no longer read. Use ${now}.`);
 
   for (const k of NUMBERS) {
     const v = get(k);
@@ -94,6 +97,16 @@ export function checkSettings(env: Record<string, string | undefined>): Findings
   const sum = pct('CALLER_PCT', 60) + pct('BURN_PCT', 10) + pct('PLATFORM_PCT', 30);
   if (Number.isFinite(sum) && Math.abs(sum - 100) > 1e-9) out.errors.push(`CALLER_PCT + BURN_PCT + PLATFORM_PCT must add up to 100: they add up to ${sum}.`);
 
+  // What Meteora accepts: 0.25% to 99% on the curve, 0.1% to 10% on the pool a coin graduates to. Both use this fee.
+  const fee = pct('TRADE_FEE_BPS', 300);
+  if (Number.isFinite(fee) && (fee < 25 || fee > 1000)) out.errors.push(`TRADE_FEE_BPS must be between 25 and 1000 (0.25% to 10%): got ${fee}. 300 is 3%.`);
+  const from = pct('INITIAL_MCAP_SOL', 30), to = pct('MIGRATION_MCAP_SOL', 400);
+  if (Number.isFinite(from) && Number.isFinite(to) && !(from > 0 && to > from)) out.errors.push(`MIGRATION_MCAP_SOL must be above INITIAL_MCAP_SOL, and both above 0: got ${from} and ${to}.`);
+  const swing = pct('SIDE_SWING', 0.5);
+  if (Number.isFinite(swing) && swing > 1) out.errors.push(`SIDE_SWING must be between 0 and 1: got ${swing}. 0.5 pays the louder channel up to 1.5x and the quieter one down to 0.5x.`);
+  const dbc = get('METEORA_CONFIG');
+  if (dbc) address('METEORA_CONFIG', dbc, out);
+
   const platform = get('PLATFORM_MINT');
   if (platform) address('PLATFORM_MINT', platform, out);
   else if (pct('PLATFORM_PCT', 30) > 0 && get('LAUNCHPAD_SECRET_KEY')) out.warnings.push('PLATFORM_MINT is not set: the platform share of every claim is held in the launchpad wallet and goes to the platform coin\'s callers once it is set.');
@@ -101,6 +114,7 @@ export function checkSettings(env: Record<string, string | undefined>): Findings
   const secret = get('LAUNCHPAD_SECRET_KEY');
   const key = secret ? secretKey('LAUNCHPAD_SECRET_KEY', secret, out) : null;
   if (key && platform && key.publicKey.toBase58() === platform) out.errors.push('PLATFORM_MINT is the launchpad wallet. It should be the platform coin\'s mint address.');
+  if (key && dbc && key.publicKey.toBase58() === dbc) out.errors.push('METEORA_CONFIG is the launchpad wallet. It should be the config key `npm run meteora:setup` printed.');
   if (get('LIVE_PAYOUTS') === 'true' && !secret) out.warnings.push('LIVE_PAYOUTS=true does nothing without LAUNCHPAD_SECRET_KEY: this runs as a rehearsal with launches closed.');
   for (const w of get('EXCLUDE_WALLETS').split(',').map((s) => s.trim()).filter(Boolean)) address('EXCLUDE_WALLETS', w, out);
   for (const m of get('HIDE_COINS').split(',').map((s) => s.trim()).filter(Boolean)) address('HIDE_COINS', m, out);

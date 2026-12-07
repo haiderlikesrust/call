@@ -51,5 +51,5 @@ test('values that would quietly do the wrong thing are warned about', () => {
   assert.ok(has(checkSettings({ LIVE_PAYOUTS: 'yes' }).warnings, 'Anything but exactly "true"'));
   assert.ok(has(checkSettings({ LIVE_PAYOUTS: 'true' }).warnings, 'does nothing without LAUNCHPAD_SECRET_KEY'));
   assert.ok(has(checkSettings({ LAUNCHPAD_SECRET_KEY: SECRET }).warnings, 'PLATFORM_MINT is not set'));
-  assert.ok(has(checkSettings({ COIN_MINT: MINT, TREASURY_SECRET_KEY: SECRET }).warnings, 'from the old Callout setup'));
+  assert.ok(has(checkSettings({ COIN_MINT: MINT, TREASURY_SECRET_KEY: SECRET }).warnings, 'from an older setup'));
 });

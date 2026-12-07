@@ -1,4 +1,6 @@
-# Deploy Holler on Dokploy (zero-downtime updates)
+# Deploy Tug on Dokploy (zero-downtime updates)
+
+Tug is the site that was Holler. If it is already deployed as `holler`, **keep the application, its two volumes and their names**: the volumes hold the payout ledger, and the ledger changes in this version are additive, so updating in place is safe. The names below are the existing ones for that reason; only `SITE_NAME`, `SITE_URL` and the domain (`usetug.xyz`) change.
 
 The app is one Docker image (the [`Dockerfile`](../Dockerfile) at the repo root): a Node server for the site, the API and the payout worker. The coin registry and each coin's payout ledger are SQLite files on a Docker volume, so there is no database service to run.
 
@@ -33,7 +35,7 @@ Payouts are safe even if the old server is killed outright. The kernel releases 
    ```
    (or a `node.hostname==` constraint if you have several managers).
 3. **Environment.** Paste [`deploy/dokploy.env.example`](../deploy/dokploy.env.example). It can stay empty for the first deploy. These are runtime values: never put them in **Build-time Arguments**.
-4. **Domain.** In **Domains**, add `holler.lol` (and set `SITE_URL=https://holler.lol`), path `/`, container port **3000**, HTTPS with Let's Encrypt. Point the domain's DNS A record at the VPS first. For `www`, add it the same way plus a "www to non-www" redirect under **Advanced → Redirects**.
+4. **Domain.** In **Domains**, add `usetug.xyz` and set `SITE_URL=https://usetug.xyz`: coin images and metadata are served from that address, so it must match. Path `/`, container port **3000**, HTTPS with Let's Encrypt. Point the domain's DNS A record at the VPS first. For `www`, add it the same way plus a "www to non-www" redirect under **Advanced → Redirects**.
 5. **Zero-downtime settings.** In **Advanced → Cluster Settings**:
    - **Replicas:** `1`.
    - **Swarm Settings** (forms in Dokploy 0.31; older versions take the same values as JSON):
@@ -45,7 +47,7 @@ Payouts are safe even if the old server is killed outright. The kernel releases 
 
    - **Health Check:** leave empty. The image has its own.
    - Durations are in nanoseconds (60000000000 = 60 s).
-6. **Deploy**, then open `https://holler.lol/api/health`. It should show `"ok": true`, `"state": "active"`, `"mode": "dry-run"`.
+6. **Deploy**, then open `https://usetug.xyz/api/health`. It should show `"ok": true`, `"state": "active"`, `"mode": "dry-run"`.
 7. **Backups.** Schedule a volume backup of `holler-data` to S3. It is the record of who was paid.
 8. **Autodeploy** only fires with the GitHub provider. Think twice before using it once the launchpad key is in the environment: a push to `main` would then run on the server that holds the wallet.
 
@@ -54,18 +56,20 @@ Payouts are safe even if the old server is killed outright. The kernel releases 
 Leave this running while you click **Deploy**. It should print only `200`:
 
 ```bash
-while true; do curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://holler.lol/api/coins; sleep 0.3; done
+while true; do curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://usetug.xyz/api/coins; sleep 0.3; done
 ```
 
 The new container logs `[leader] standby`, then `[leader] active`. The old one logs `[shutdown] worker handed over`.
 
 ## Go live
 
-1. **Launchpad wallet.** Create a new wallet, fund it with about 0.1 SOL, set `LAUNCHPAD_SECRET_KEY`, `RPC_URL` and `JUPITER_API_KEY`, keep `LIVE_PAYOUTS=false`, redeploy. Launches open; callouts on launched coins are recorded, nothing is paid.
-2. **Platform coin.** Launch it through the site's own Launch page, then set `PLATFORM_MINT` to its mint and redeploy.
-3. In the application's terminal: `npm run doctor`. Fix anything marked `FIX` (wallet SOL, the SOL to USDC route, the platform coin).
-4. Set `LIVE_PAYOUTS=true`, redeploy. Callouts collected during the rehearsal are dropped on the first live start, so nobody is paid for those. Fees are claimed in SOL, swapped to USDC, and paid out from there.
-5. Check the first claim, swap and payout receipts on Solscan.
+1. **Launchpad wallet.** Create a new wallet, fund it with about 0.1 SOL, set `LAUNCHPAD_SECRET_KEY`, `RPC_URL` and `JUPITER_API_KEY`, keep `LIVE_PAYOUTS=false`, redeploy.
+2. **Meteora config.** In the application's terminal: `npm run meteora:setup` prints the config every coin will be launched with (the fee, the curve, locked liquidity). When it reads right, `npm run meteora:setup -- --send` creates it: one transaction from the launchpad wallet, about 0.01 SOL. The key is saved on the data volume and launches open within seconds, no redeploy needed. The config cannot be edited afterwards.
+3. **Platform coin.** Launch it through the site's own Launch page, then set `PLATFORM_MINT` to its mint and redeploy.
+4. In the application's terminal: `npm run doctor`. Fix anything marked `FIX` (wallet SOL, the SOL to USDC route, the Meteora config, the platform coin).
+5. **Rehearse with a throwaway coin first.** Launch one, make a few small trades, post a callout on pump.fun and a thesis on FOMO from a wallet that holds it, and watch the coin's page: both channels should fill in, and posts should mature. Nothing is paid while `LIVE_PAYOUTS=false`.
+6. Set `LIVE_PAYOUTS=true`, redeploy. Posts collected during the rehearsal are dropped on the first live start, so nobody is paid for those. Fees are claimed in SOL, swapped to USDC, and paid out from there.
+7. Check the first claim, swap and payout receipts on Solscan. Take the throwaway coin through graduation once (buy the curve out) and check that its pool appears on Meteora and its next fee claim lands: Meteora's keeper normally migrates a completed curve within minutes.
 
 To stop payouts, set `LIVE_PAYOUTS=false` and redeploy. The queue keeps everyone's place.
 
@@ -77,5 +81,5 @@ If the site still shows the old version after a deploy (for example launches sti
 
 - **One replica.** A second would only stand by.
 - **Ledger changes must be additive.** Both versions share the file during an update, and a rollback runs old code on the new schema. Add columns or tables; don't rename or drop in the same release.
-- **Never mount `holler-data` into another app.**
+- **Never mount `holler-data` into another app, and do not rename it.** A new, empty volume is a lost ledger.
 - **Settings are read at start,** so a change needs a redeploy, which goes through the same hand-over.

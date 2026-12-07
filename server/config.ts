@@ -1,9 +1,11 @@
 // Every tunable lives here. Values come from .env; nothing secret is ever sent to the browser.
 // Values are checked by settings.ts before the server starts, so a bad one stops it with a clear message.
 //
-// The whole site is a launchpad. Every coin launched here is paired with SOL on pump.fun and pays its creator fees
-// to one launchpad wallet. Each fee claim is split three ways: the coin's own callers (swapped to USDC), a buyback
-// and burn of the coin, and the platform coin's callers. Callers are paid in USDC.
+// The whole site is a launchpad. Every coin launched here trades on Meteora, paired with SOL, with a 3% fee on every
+// buy and sell that is paid to one launchpad wallet. Each fee claim is split three ways: the coin's own voices
+// (swapped to USDC), a buyback and burn of the coin, and the platform coin's voices. A voice is a holder who posts
+// about the coin on one of two channels: a callout on pump.fun (left) or a thesis on FOMO (right). The channel with
+// more voices on a coin earns more per post.
 const env = process.env;
 
 /** Not a number: the default for now. settings.ts reports it and stops the server before it is used. */
@@ -18,7 +20,7 @@ const list = (k: string): string[] => str(k).split(',').map((s) => s.trim()).fil
 
 export { LAMPORTS, SOL_MINT, USDC_DECIMALS, USDC_MINT } from './constants.ts';
 
-/** How every coin's creator fees split, in percent. Checked to add up to 100. */
+/** How every coin's fees split, in percent. Checked to add up to 100. */
 export const split = {
   reward: num('CALLER_PCT', 60),
   burn: num('BURN_PCT', 10),
@@ -26,7 +28,7 @@ export const split = {
 };
 export type Split = typeof split;
 
-/** The engine's share of a coin's USDC that goes to callers; the rest buys the coin back to burn. */
+/** The engine's share of a coin's USDC that goes to its voices; the rest buys the coin back to burn. */
 export const rewardBpsOf = (s: Pick<Split, 'reward' | 'burn'>): number => {
   const kept = s.reward + s.burn;
   return kept > 0 ? Math.round((s.reward / kept) * 10_000) : 10_000;
@@ -35,13 +37,13 @@ export const rewardBpsOf = (s: Pick<Split, 'reward' | 'burn'>): number => {
 export const rules = {
   /** Share of every USDC intake that funds rewards. The remainder buys the coin back and burns it. */
   rewardBps: rewardBpsOf(split),
-  /** Largest slice of the reward pot one callout can take (score = 1). */
+  /** Largest slice of the reward pot one post can take (score = 1, gain = 1). */
   maxPotShareBps: num('MAX_POT_SHARE_BPS', 250),
-  /** Score every qualifying callout starts from. 0.2 x 2.5% = 0.5% of the pot ($5 per $1,000). */
+  /** Score every qualifying post starts from. 0.2 x 2.5% = 0.5% of the pot ($5 per $1,000). */
   baseScore: num('BASE_SCORE', 0.2),
-  /** Score a full bag adds. pump.fun followers add the rest (1 - base - bag), so each pays on its own. */
+  /** Score a full bag adds. Followers add the rest (1 - base - bag), so each pays on its own. */
   bagWeight: num('BAG_WEIGHT', 0.5),
-  /** Each rewarded callout in a row where the wallet kept its bag grows the bag part by this much, compounding. */
+  /** Each rewarded post in a row where the wallet kept its bag grows the bag part by this much, compounding. */
   holdStreakRate: num('HOLD_STREAK_RATE', 0.1),
   /** The streak can multiply the bag part by at most this. */
   holdStreakCap: num('HOLD_STREAK_CAP', 3),
@@ -51,30 +53,42 @@ export const rules = {
   holdExponent: num('HOLD_EXPONENT', 0.75),
   /** Minimum holding in basis points of supply. 10 bps = 0.1% = 1M tokens of 1B. */
   minHoldBps: num('MIN_HOLD_BPS', 10),
-  /** pump.fun followers at which the follower factor is maxed. It starts from 0 at minFollowers. */
+  /** Followers at which the follower factor is maxed. It starts from 0 at minFollowers. */
   followersFull: num('FOLLOWERS_FULL', 10_000),
+  /** Fewest pump.fun followers a caller needs. */
   minFollowers: num('MIN_FOLLOWERS', 10),
-  /** 0 = new accounts can earn. Uses pump.fun's account date from the holder feed. */
+  /** Fewest FOMO followers a thesis writer needs. */
+  fomoMinFollowers: num('FOMO_MIN_FOLLOWERS', 10),
+  /** 0 = new accounts can earn. Uses the account date the channel gives, when it gives one. */
   minAccountAgeDays: num('MIN_ACCOUNT_AGE_DAYS', 0),
-  /** A bag must sit still this long after the callout before it is paid. */
+  /** A bag must sit still this long after the post before it is paid. */
   holdMinutes: num('HOLD_MINUTES', 2),
-  /** Minutes between rewarded callouts from one wallet or pump.fun account. */
+  /** Minutes between rewarded posts from one wallet or account. */
   cooldownMinutes: num('COOLDOWN_MINUTES', 10),
-  /** Smallest transfer worth sending, in whole USDC. Below it the callout stays queued. */
+  /** Smallest transfer worth sending, in whole USDC. Below it the post stays queued. */
   minPayout: num('MIN_PAYOUT_USDC', 0.5),
   /** A coin's reward pot must hold at least this much before anyone is paid, in whole USDC. */
   potFloor: num('POT_FLOOR_USDC', 25),
-  /** Queued callouts gain weight per hour waited, up to the cap. */
+  /** Queued posts gain weight per hour waited, up to the cap. */
   agingPerHour: num('QUEUE_AGING_PER_HOUR', 0.05),
   agingCap: num('QUEUE_AGING_CAP', 2),
   queueExpiryDays: num('QUEUE_EXPIRY_DAYS', 7),
+  /**
+   * How far the louder channel's gain can rise above 1x, and the quieter one's fall below it. 0.5: a coin with
+   * voices on one channel only pays that channel up to 1.5x and the other 0.5x. 0 switches the gain off.
+   */
+  sideSwing: num('SIDE_SWING', 0.5),
+  /** Voices are counted over this many hours. */
+  sideWindowHours: num('SIDE_WINDOW_HOURS', 24),
+  /** Voices each channel is credited before any are counted, so the first post on a coin does not swing the gain all the way. */
+  sidePrior: num('SIDE_PRIOR', 2),
 };
 export type Rules = typeof rules;
 
 const dataDir = str('DATA_DIR', 'data').replace(/[\\/]+$/, '') || '.';
 
 export const config = {
-  siteName: str('SITE_NAME', 'Holler'),
+  siteName: str('SITE_NAME', 'Tug'),
   /** The site's own X account; empty hides the link. */
   xUrl: str('X_URL'),
   port: num('PORT', 8787),
@@ -105,6 +119,34 @@ export const config = {
   hiddenCoins: new Set(list('HIDE_COINS')),
 };
 
+/**
+ * The right channel: theses on FOMO, read from gmgn's list (FOMO's own API is private). While it is switched off
+ * or has not been read lately, every gain is 1x: pump.fun callers are never paid more just because FOMO could not
+ * be heard.
+ */
+export const fomo = {
+  enabled: str('FOMO_ENABLED', 'true') !== 'false',
+  /** The gain needs a read of the theses this recent; after that every gain goes back to 1x. */
+  freshMs: num('FOMO_FRESH_MINUTES', 10) * 60_000,
+};
+
+/**
+ * How coins launched here trade on Meteora's Dynamic Bonding Curve. These shape the config key, which is created
+ * once (npm run meteora:setup) and then used by every launch; changing them afterwards needs a new config key.
+ */
+export const meteora = {
+  /** The config key. Empty: the one meteora:setup saved in the data folder. */
+  config: str('METEORA_CONFIG'),
+  /** Fee on every buy and sell, in basis points, on the curve and on the pool it graduates to. 300 = 3%. */
+  feeBps: num('TRADE_FEE_BPS', 300),
+  /** Market cap a coin starts at, in SOL. */
+  initialMcapSol: num('INITIAL_MCAP_SOL', 30),
+  /** Market cap at which the curve is complete and the coin moves to a Meteora DAMM v2 pool, in SOL. */
+  migrationMcapSol: num('MIGRATION_MCAP_SOL', 400),
+  supply: 1_000_000_000,
+  decimals: 6,
+};
+
 export const launchpad = {
   /** The launchpad wallet. It co-signs each launch and receives, swaps, pays and burns every coin's fees. */
   secret: str('LAUNCHPAD_SECRET_KEY'),
@@ -119,14 +161,16 @@ export const launchpad = {
   /** Largest first buy a launcher can make, in SOL. */
   maxDevBuySol: num('MAX_DEV_BUY_SOL', 50),
   dir: `${dataDir}/launchpad`,
-  /** Public address of this site, for metadata hosted here when pump.fun's upload is unavailable. */
-  siteUrl: str('SITE_URL', 'https://holler.lol').replace(/\/+$/, ''),
-  ipfsUrl: str('PUMP_IPFS_URL', 'https://pump.fun/api/ipfs'),
+  /**
+   * Public address of this site. Coin images and metadata are hosted here, under /media/, so it must be a domain
+   * this server really answers on.
+   */
+  siteUrl: str('SITE_URL', 'https://usetug.xyz').replace(/\/+$/, ''),
 };
 
 /**
- * demo: invented coins and callouts, for local work or DEMO=true. Never the default in production.
- * dry-run: real coins and callouts, nothing sent. live: LIVE_PAYOUTS=true plus the launchpad key.
+ * demo: invented coins and posts, for local work or DEMO=true. Never the default in production.
+ * dry-run: real coins and posts, nothing sent. live: LIVE_PAYOUTS=true plus the launchpad key.
  */
 export type Mode = 'demo' | 'dry-run' | 'live';
 export const mode: Mode = str('DEMO') === 'true' || (!launchpad.secret && env.NODE_ENV !== 'production' && str('DEMO') !== 'false')

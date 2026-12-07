@@ -1,9 +1,13 @@
-// The whole life of a callout: seen -> maturing -> ready (queued) -> sending -> paid.
+// The whole life of a post: seen -> maturing -> ready (queued) -> sending -> paid.
+// A post is a pump.fun callout (the left channel) or a FOMO thesis (the right channel). Both are judged by the
+// same rules and paid from the same pot; the channel with more voices on the coin earns more per post.
 import { EventEmitter } from 'node:events';
 import { type Mode, type Rules } from './config.ts';
+import type { Platform } from './constants.ts';
 import type { Chain, Outcome } from './chain.ts';
-import { type Account, type Fed, type Listed, type Row, type Source, eventKey, toRow } from './pumpApi.ts';
-import { drain, eligibility, reconcile, score, toUnits } from './rewards.ts';
+import type { ThesisSource } from './fomoApi.ts';
+import { type Account, type Fed, type Listed, type Presence, type Row, type Source, eventKey, toRow } from './pumpApi.ts';
+import { type Sides, drain, eligibility, minFollowersFor, reconcile, score, sides, toUnits } from './rewards.ts';
 import { type Burn, type Callout, type Store, hash } from './store.ts';
 
 const HOUR = 3_600_000;
@@ -15,12 +19,15 @@ const MAX_ATTEMPTS = 5;
 
 export interface EngineOpts {
   store: Store; source: Source; chain: Chain; rules: Rules; mode: Mode;
+  /** The right channel. Absent or null: only pump.fun is read, and every gain is 1. */
+  fomo?: ThesisSource | null;
   burnMode: 'buyback' | 'direct'; minBurn: number; exclude: Set<string>; start: () => number; now?: () => number;
 }
 
 export class Engine extends EventEmitter {
   readonly store: Store;
   readonly source: Source;
+  readonly fomo: ThesisSource | null;
   readonly chain: Chain;
   readonly rules: Rules;
   readonly mode: Mode;
@@ -37,10 +44,26 @@ export class Engine extends EventEmitter {
     this.o = o;
     this.store = o.store;
     this.source = o.source;
+    this.fomo = o.fomo ?? null;
     this.chain = o.chain;
     this.rules = o.rules;
     this.mode = o.mode;
     this.now = o.now ?? Date.now;
+  }
+
+  // ---------------------------------------------------------------- the two channels
+
+  /**
+   * Voices on each channel over the window, and the gain each channel's posts are paid at. The gain is only on
+   * while FOMO is being read: a channel that cannot be heard must not make the other one louder.
+   */
+  sides(): Sides {
+    const now = this.now();
+    return sides(this.store.voices(now - this.rules.sideWindowHours * HOUR), this.rules, this.fomo?.fresh(now) ?? false);
+  }
+  /** The channel a post came from; null for a thesis while FOMO is switched off. */
+  private presence(p: Platform): Presence | null {
+    return p === 'fomo' ? this.fomo : this.source;
   }
 
   private async guard<T>(name: string, fn: () => Promise<T>): Promise<T | undefined> {
@@ -141,26 +164,53 @@ export class Engine extends EventEmitter {
       }
       if (failed) throw failed;
     });
+    await this.pollTheses();
   }
   /** Slow pass over more of the feed, for coins with more holders than one read covers. */
   sweep(): Promise<void> { return this.poll({ pages: 20, sweep: true }); }
 
+  /**
+   * The right channel: every thesis FOMO lists on the coin that is not recorded yet, oldest first. Each is judged
+   * exactly like a callout, on the wallet's holding read from the chain. FOMO not answering is its own problem
+   * on the status strip and never holds the left channel up.
+   */
+  async pollTheses(): Promise<void> {
+    const fomo = this.fomo;
+    if (!fomo) return;
+    await this.guard('theses', async () => {
+      const now = this.now();
+      const listed = await fomo.theses();
+      if (!listed) return; // skipped this round
+      const rows = listed.filter((r) => now - r.createdAt <= MAX_AGE && !this.store.callout(hash(eventKey(r)))).sort((a, b) => a.createdAt - b.createdAt);
+      let failed: unknown = null;
+      for (const r of rows) {
+        if (this.stopping) break;
+        await this.admit({ ...r, platform: 'fomo' }).catch((e) => { failed = e; });
+      }
+      if (failed) throw failed;
+    });
+  }
+
   async admit(r: Row, known?: bigint, late = false): Promise<void> {
     const now = this.now();
     if (now - r.createdAt > MAX_AGE) return;
+    const platform: Platform = r.platform ?? 'pump';
     const [balance, supply] = await Promise.all([known ?? this.chain.holding(r.wallet), this.chain.supply()]);
     const userHash = hash(r.userId);
     const reason = late ? 'late' : eligibility(
-      { ...r, balance, supply },
+      { ...r, platform, balance, supply },
       { start: this.o.start(), now, excluded: this.o.exclude.has(r.wallet), lastRewardedAt: this.store.lastRewardedAt(r.wallet, userHash), hasOpen: this.store.hasOpen(r.wallet, userHash) },
       this.rules,
     );
     this.store.insert({
-      id: hash(eventKey(r)), callout_id: r.calloutId, wallet: r.wallet, user_hash: userHash,
+      id: hash(eventKey(r)), callout_id: r.calloutId, wallet: r.wallet, user_hash: userHash, platform,
       created_at: r.createdAt, seen_at: now, status: reason ? 'rejected' : 'maturing', reason,
       username: r.username || null, avatar: r.avatar, thesis: r.thesis || null, likes: r.likes, followers: r.followers, api_at: now,
-      min_balance: balance.toString(), supply: supply.toString(), score: reason ? 0 : score(balance, supply, r.followers, this.rules, this.store.holdStreak(r.wallet, balance, now)),
+      min_balance: balance.toString(), supply: supply.toString(),
+      score: reason ? 0 : score(balance, supply, r.followers, this.rules, this.store.holdStreak(r.wallet, balance, now), platform),
     });
+    // The gain as it stands with this post counted. It is set for good when the hold ends.
+    if (!reason) this.store.patch(hash(eventKey(r)), { gain: this.sides().gain[platform] });
     this.emit('callout', hash(eventKey(r)));
     this.emit('change');
   }
@@ -191,12 +241,20 @@ export class Engine extends EventEmitter {
     if (this.belowMin(low, supply)) return this.reject(c, 'sold');
     if (low !== BigInt(c.min_balance)) this.store.patch(c.id, { min_balance: low.toString() });
     if (this.now() - c.seen_at < this.rules.holdMinutes * 60_000) return;
-    if (c.callout_id && !(await this.source.exists(c.callout_id))) return this.reject(c, 'deleted');
-    const followers = (await this.source.followers(c.wallet)) ?? c.followers ?? 0;
-    if (followers < this.rules.minFollowers) return this.reject(c, 'low-followers');
+    const channel = this.presence(c.platform);
+    // A thesis cannot be checked while FOMO is switched off: it waits a day for it to come back, then lapses.
+    if (!channel) {
+      if (this.now() - c.seen_at > MAX_AGE) this.store.patch(c.id, { status: 'expired', reason: 'expired' });
+      return;
+    }
+    if (c.callout_id && !(await channel.exists(c.callout_id))) return this.reject(c, 'deleted');
+    const followers = (await channel.followers(c.wallet)) ?? c.followers ?? 0;
+    if (followers < minFollowersFor(c.platform, this.rules)) return this.reject(c, 'low-followers');
     this.store.patch(c.id, {
       status: 'ready', ready_at: this.now(), followers, api_at: this.now(),
-      supply: supply.toString(), score: score(low, supply, followers, this.rules, this.store.holdStreak(c.wallet, low, c.seen_at)),
+      supply: supply.toString(), score: score(low, supply, followers, this.rules, this.store.holdStreak(c.wallet, low, c.seen_at), c.platform),
+      // Locked here: what the channels sounded like when this post finished its hold is what it is paid at.
+      gain: this.sides().gain[c.platform],
     });
     this.emit('change');
   }
@@ -265,7 +323,7 @@ export class Engine extends EventEmitter {
   private plan() {
     const queue = this.store.byStatus('ready');
     const pots = this.store.pots();
-    return drain(queue.map((c) => ({ id: c.id, score: c.score, readyAt: c.ready_at ?? c.seen_at })), { reward: pots.reward, burn: pots.burn - pots.due }, this.now(), this.rules);
+    return drain(queue.map((c) => ({ id: c.id, score: c.score, readyAt: c.ready_at ?? c.seen_at, gain: c.gain })), { reward: pots.reward, burn: pots.burn - pots.due }, this.now(), this.rules);
   }
 
   private async payQueue(): Promise<void> {
@@ -278,10 +336,10 @@ export class Engine extends EventEmitter {
       const low = bal < BigInt(c.min_balance) ? bal : BigInt(c.min_balance);
       if (this.belowMin(low, supply)) { this.reject(c, 'sold'); continue; }
       const stale = c.followers === null;
-      const followers = stale ? await this.source.followers(c.wallet) : c.followers;
+      const followers = stale ? (await this.presence(c.platform)?.followers(c.wallet)) ?? null : c.followers;
       if (followers === null) { this.reject(c, 'no-profile'); continue; }
       this.store.patch(c.id, {
-        min_balance: low.toString(), supply: supply.toString(), score: score(low, supply, followers, this.rules, this.store.holdStreak(c.wallet, low, c.seen_at)),
+        min_balance: low.toString(), supply: supply.toString(), score: score(low, supply, followers, this.rules, this.store.holdStreak(c.wallet, low, c.seen_at), c.platform),
         ...(stale ? { followers, api_at: this.now() } : {}),
       });
       checked.add(c.id);

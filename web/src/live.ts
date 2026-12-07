@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import type { Platform } from '../../server/constants.ts';
 import type { PublicCallout, Snapshot } from '../../server/view.ts';
 import type { LaunchpadCoin, LaunchpadList, LaunchpadView, ListedCoin } from '../../server/launchpad/index.ts';
 
-export type { LaunchpadCoin, LaunchpadList, LaunchpadView, ListedCoin, PublicCallout, Snapshot };
+export type { LaunchpadCoin, LaunchpadList, LaunchpadView, ListedCoin, Platform, PublicCallout, Snapshot };
 export type CoinList = LaunchpadList & { build: string };
 
 /** GETs JSON now and every `ms`; `null` until the first answer. Keeps the last good answer through a hiccup. */
