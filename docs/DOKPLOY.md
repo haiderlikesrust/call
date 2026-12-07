@@ -35,7 +35,7 @@ Payouts are safe even if the old server is killed outright. The kernel releases 
    ```
    (or a `node.hostname==` constraint if you have several managers).
 3. **Environment.** Paste [`deploy/dokploy.env.example`](../deploy/dokploy.env.example). It can stay empty for the first deploy. These are runtime values: never put them in **Build-time Arguments**.
-4. **Domain.** In **Domains**, add `usetug.xyz` and set `SITE_URL=https://usetug.xyz`: coin images and metadata are served from that address, so it must match. Path `/`, container port **3000**, HTTPS with Let's Encrypt. Point the domain's DNS A record at the VPS first. For `www`, add it the same way plus a "www to non-www" redirect under **Advanced → Redirects**.
+4. **Domain.** In **Domains**, add `usetug.xyz` and set `SITE_URL=https://usetug.xyz`: coin images and metadata are served from that address, so it must match. Path `/`, container port **3000**, HTTPS with Let's Encrypt. Point the domain's DNS A record at the VPS first. For `www`, add it the same way plus a "www to non-www" redirect under **Advanced → Redirects**. **Moving from `holler.lol`:** leave `holler.lol` on the application as a second domain. A coin launched under Holler whose metadata pump.fun could not host has its image and metadata at `https://holler.lol/media/…`, written into the coin on-chain; taking that domain off breaks its image in every wallet and explorer.
 5. **Zero-downtime settings.** In **Advanced → Cluster Settings**:
    - **Replicas:** `1`.
    - **Swarm Settings** (forms in Dokploy 0.31; older versions take the same values as JSON):
