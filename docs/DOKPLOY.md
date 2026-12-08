@@ -1,6 +1,6 @@
 # Deploy Tug on Dokploy (zero-downtime updates)
 
-Tug is the site that was Holler. If it is already deployed as `holler`, **keep the application, its two volumes and their names**: the volumes hold the payout ledger, and the ledger changes in this version are additive, so updating in place is safe. The names below are the existing ones for that reason; only `SITE_NAME`, `SITE_URL` and the domain (`usetug.xyz`) change.
+Tug is the site that was Holler, and runs as the same Dokploy application, `holler`. On 2026-12-08 Tug started from an empty ledger: the data mount was moved from the volume `holler-data` to a new volume `tug-data`. `holler-data` is still on the server, untouched: it holds Holler's coins, who was paid, and the images and metadata of Holler coins (served at `holler.lol/media/…`). Do not delete it while anyone may still need that record.
 
 The app is one Docker image (the [`Dockerfile`](../Dockerfile) at the repo root): a Node server for the site, the API and the payout worker. The coin registry and each coin's payout ledger are SQLite files on a Docker volume, so there is no database service to run.
 
@@ -26,7 +26,7 @@ Payouts are safe even if the old server is killed outright. The kernel releases 
 
    | Volume name | Mount path | Holds |
    |---|---|---|
-   | `holler-data` | `/app/data` | The coin registry, every coin's payout ledger, hosted coin metadata and the worker lock. **Without it, every update erases who was paid.** |
+   | `tug-data` | `/app/data` | The coin registry, every coin's payout ledger, hosted coin metadata and the worker lock. **Without it, every update erases who was paid.** |
    | `holler-static` | `/app/web/dist/assets` | Scripts and styles from this and earlier builds |
 
    Both must be local volumes on one node. The lock does not work over NFS or other network storage. If your Swarm has more than one node, pin the service in **Cluster Settings → Swarm Settings → Placement**:
@@ -48,7 +48,7 @@ Payouts are safe even if the old server is killed outright. The kernel releases 
    - **Health Check:** leave empty. The image has its own.
    - Durations are in nanoseconds (60000000000 = 60 s).
 6. **Deploy**, then open `https://usetug.xyz/api/health`. It should show `"ok": true`, `"state": "active"`, `"mode": "dry-run"`.
-7. **Backups.** Schedule a volume backup of `holler-data` to S3. It is the record of who was paid.
+7. **Backups.** Schedule a volume backup of `tug-data` to S3. It is the record of who was paid.
 8. **Autodeploy** only fires with the GitHub provider. Think twice before using it once the launchpad key is in the environment: a push to `main` would then run on the server that holds the wallet.
 
 ## Check an update yourself
@@ -81,5 +81,5 @@ If the site still shows the old version after a deploy (for example launches sti
 
 - **One replica.** A second would only stand by.
 - **Ledger changes must be additive.** Both versions share the file during an update, and a rollback runs old code on the new schema. Add columns or tables; don't rename or drop in the same release.
-- **Never mount `holler-data` into another app, and do not rename it.** A new, empty volume is a lost ledger.
+- **Never mount `tug-data` into another app, and do not rename it.** A new, empty volume is a lost ledger.
 - **Settings are read at start,** so a change needs a redeploy, which goes through the same hand-over.
