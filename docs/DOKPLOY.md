@@ -20,7 +20,7 @@ Payouts are safe even if the old server is killed outright. The kernel releases 
 
 1. **Application.**
    - **Create Service → Application**, name it `holler`.
-   - **General:** provider **Git**, `https://github.com/haiderlikesrust/call.git`, branch `holler-launchpad` (or `main` once it is merged). For deploys on push, use the **GitHub** provider instead, after giving the Dokploy GitHub app access to this repository.
+   - **General:** provider **Git**, `https://github.com/haiderlikesrust/call.git`, branch `main`. For deploys on push, use the **GitHub** provider instead, after giving the Dokploy GitHub app access to this repository.
    - **Build Type:** Dockerfile. **Dockerfile Path** `Dockerfile`, **Docker Context Path** `.`.
 2. **Volumes.** In **Advanced → Volumes**, add two **Volume Mounts** before the first deploy:
 

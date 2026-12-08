@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # One Node server: the site, the API and the payout worker. Dokploy runs it as a Swarm service and updates
 # it start-first, so the new version is already serving before the old one stops (docs/DOKPLOY.md).
-FROM node:24-bookworm-slim AS dependencies
+FROM node:26-bookworm-slim AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
@@ -13,7 +13,7 @@ RUN npm run typecheck && npm run build && mv web/dist/assets static-build
 FROM dependencies AS production-dependencies
 RUN npm prune --omit=dev --ignore-scripts --no-audit --no-fund
 
-FROM node:24-bookworm-slim AS app
+FROM node:26-bookworm-slim AS app
 WORKDIR /app
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 TRUST_PROXY=true DATA_DIR=/app/data
 COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_modules
