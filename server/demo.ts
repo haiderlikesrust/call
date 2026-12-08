@@ -79,6 +79,8 @@ export class DemoSource implements Source {
     const p = this.w.who(l.wallet);
     return { calloutId: l.calloutId, wallet: l.wallet, userId: l.wallet, isDev: false, isGroup: false, username: l.username, avatar: null, followers: p?.followers ?? 100, isPumpUser: true, banned: false };
   }
+  /** The demo feed never goes down, so updates are never read one by one. */
+  async updates() { return []; }
   async exists() { return Math.random() > 0.02; }
   async followers(wallet: string) { return this.w.who(wallet)?.followers ?? 100; }
 }

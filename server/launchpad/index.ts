@@ -57,7 +57,10 @@ export class Launchpad {
   private readonly venues = new Map<string, Meteora>();
   private readonly conn: Connection | null;
   private readonly running = new Map<string, Running>();
-  /** gmgn is read for FOMO theses only (pump.fun's own feed covers callouts): 40 a minute, shared by every coin. */
+  /**
+   * gmgn: 40 a minute, shared by every coin. Read for FOMO theses, and for pump.fun callouts only while pump.fun's own
+   * feed is failing (it covers them otherwise).
+   */
   private readonly lanes: Lanes = { positions: new Lane(50), gmgn: new Lane(40), callout: new Lane(40), overview: new Lane(25) };
   private turn = 0;
   private listCache: { at: number; v: ReturnType<Launchpad['buildList']> } | null = null;
@@ -114,7 +117,7 @@ export class Launchpad {
     const demo = this.mode === 'demo';
     const world = demo ? new DemoWorld() : undefined;
     const store = new Store(demo ? ':memory:' : `${launchpad.dir}/coins/${coin.mint}.db`);
-    const live = world ? null : new LiveSource({ mint: coin.mint, lanes: this.lanes, gmgn: false, everyMs: MIN_POLL_MS });
+    const live = world ? null : new LiveSource({ mint: coin.mint, lanes: this.lanes, gmgn: 'fallback', everyMs: MIN_POLL_MS });
     const source = world ? new DemoSource(world) : live!;
     // The right channel. Its theses come from gmgn, over the same connection and allowance as the left's backup.
     const theses = world ? new DemoTheses(world) : fomo.enabled

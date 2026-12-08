@@ -179,6 +179,7 @@ function rig(withFomo = true) {
     positions: async () => ({ items: w.callouts.filter((x) => (bags.get(x.wallet) ?? 0n) > 0n).map((x) => ({ listed: x, row: x })), hasMore: false }),
     callouts: async () => null,
     account: async () => null,
+    updates: async () => [],
     exists: async (id) => !w.gone.has(id),
     followers: async () => 1000,
   };

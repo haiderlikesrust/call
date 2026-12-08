@@ -44,6 +44,10 @@ client so that does not matter:
   `referer: https://gmgn.ai/`.
 * **On 403:** open a new connection and pause that endpoint for 5s, 10s, 15s ... up to 60s while the 403s continue.
   Reset after any success.
+* **2026-12-08:** the holder feed (`/mint-positions`) answered `403 Client not allowed` on every try from our
+  machine, on fresh connections, while `/callout/{id}`, `/users/{wallet}/overview` and gmgn answered normally.
+  pump.fun's own site now calls it with extra parameters (`sortBy=RANKED`, `platform=WEB`, a `session_id`). Do not
+  depend on the feed alone: see section 5 for reading without it.
 * **On 429 or 503:** pause that endpoint for `retry-after` seconds (else `x-ratelimit-reset`, else 5).
 * **When `x-ratelimit-remaining` reaches 0:** pause until `x-ratelimit-reset` seconds have passed.
 * A 404 is an answer, not an error: the callout or user is gone.
@@ -56,9 +60,9 @@ by the site holds the whole lane. If several coins are read from one process, th
 | Lane | Endpoint | What pump.fun says | Allowance used here |
 |---|---|---|---|
 | `positions` | the holder feed | no rate-limit headers | 50 / min |
-| `callout` | `/callout/{id}` | `x-ratelimit-limit: 60`, reset 60s | 50 / min (40 when shared by many coins) |
+| `callout` | `/callout/{id}` (account lookups, and updates while the feed is down) | `x-ratelimit-limit: 60`, reset 60s | 50 / min (40 when shared by many coins) |
 | `overview` | `/users/{wallet}/overview` | no rate-limit headers | 30 / min (25 shared) |
-| `gmgn` | gmgn's callout list | none stated | 40 / min, shared by every coin. Launchpad coins use it for FOMO theses only (`platforms=fomo`); the pump.fun backup below is off for them |
+| `gmgn` | gmgn's callout list | none stated | 40 / min, shared by every coin. Launchpad coins read it for FOMO theses (`platforms=fomo`) every round, and for pump.fun callouts only while the holder feed is failing |
 
 The per-callout lookups (`callout`, `overview`) **fail at once** when their lane is paused for more than 2s, instead
 of queueing; the caller tries again on its next read. One slow site then never stalls intake.
@@ -131,6 +135,13 @@ GET /callout/{calloutId}
 ```
 
 * `404` when the callout was deleted. Use this to refuse a callout deleted before it is paid.
+* It also carries the callout's `updates` (same fields as in the feed). That is the only way to see updates while
+  the feed is down, since gmgn never lists them. Not yet seen with a non-empty list here: on 2026-12-08 none of
+  about 600 recent callouts we looked at had an update, so the shape is assumed to match the feed's.
+* `/callout/user/{accountUuid}/mint/{mint}` returns the same callout by account and coin (`{ callout, quotes }`,
+  `callout: null` when there is none), and `/callout/list/{wallet}?limit=30&sortBy=TIMESTAMP&sortOrder=DESC` a
+  wallet's latest callouts on every coin, with `author.userId` (the account). Neither is needed when you have the
+  callout id from gmgn: `/callout/{id}` gives the account (`user_uuid`) and the updates in one request.
 * Careful: here `userId` is the **wallet** and `user_uuid` is the account.
 * Only trust it when `calloutId`, `coinMint` and the wallet all match what you expected.
 * Sends `x-ratelimit-limit: 60`.
@@ -207,6 +218,10 @@ Every 10 seconds per coin (pump.fun lists a new callout within seconds):
    update can be on any page; stopping early silently drops every repeat callout on an older position. This was the
    bug fixed in commit `9bad0b5`.
 2. Turn each position into events (section 4). If the feed failed, note it and carry on with gmgn alone.
+   **Without the feed, updates are invisible** (gmgn lists callouts only). So while it fails, read the callouts
+   gmgn lists from wallets holding enough with `/callout/{id}`, a couple a round, each at most every 2 minutes,
+   least recently read first, and add their updates as events. The feed's `lowQuality` flag and account age are
+   not available this way; callouts judged without the feed skip the account-age rule, as gmgn-only ones always have.
 3. If gmgn is on, add its items that are not already there, keyed the same way.
 4. **Drop** events older than 24 hours, and events whose key you have already recorded.
 5. Judge what is left (section 6), smallest qualifying bag first, oldest first.

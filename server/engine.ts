@@ -15,6 +15,13 @@ const MAX_AGE = 24 * HOUR;
 /** A callout the feed should have shown by now. pump.fun lists a holder's callout within seconds; 5 min is slack. */
 const LATE = 5 * 60_000;
 const BATCH = 5;
+/**
+ * While pump.fun's feed is not answering, holders' callouts are read one by one for new updates (gmgn never lists
+ * updates). Each callout at most this often, and only a few a round, so the per-callout allowance (shared with the
+ * account lookups, 50 a minute) is never booked more than a couple of seconds ahead.
+ */
+const REREAD_MS = 2 * 60_000;
+const REREAD_PER_ROUND = 2;
 const MAX_ATTEMPTS = 5;
 
 export interface EngineOpts {
@@ -89,6 +96,8 @@ export class Engine extends EventEmitter {
   /** Since when pump.fun's feed has been read with no gap longer than a minute; null after a gap. */
   private coveredSince: number | null = null;
   private lastFeed = 0;
+  /** When each callout was last read for updates while the feed was down, by callout id. */
+  private readonly reread = new Map<string, number>();
 
   /**
    * One read. pump.fun's feed lists current holders' callouts, each with its latest updates. Every update is its own
@@ -134,6 +143,9 @@ export class Engine extends EventEmitter {
       const enough = (w: string, b: bigint) => !this.o.exclude.has(w) && !this.belowMin(b, supply);
       const holds = (w: string) => !all || enough(w, bag(w));
       if (all) this.watching = [...all].filter(([w, b]) => enough(w, b)).length;
+      if (feedFailed && listed) {
+        for (const u of await this.updatesWithoutFeed(listed, holds, now)) if (!items.has(eventKey(u)) && keep(u)) items.set(eventKey(u), { listed: u, row: null, fed: false });
+      }
       const todo = [...items.values()].sort((x, y) => {
         const a = x.listed, b = y.listed;
         return Number(holds(b.wallet)) - Number(holds(a.wallet)) || (bag(a.wallet) < bag(b.wallet) ? -1 : bag(a.wallet) > bag(b.wallet) ? 1 : 0) || a.createdAt - b.createdAt;
@@ -166,6 +178,29 @@ export class Engine extends EventEmitter {
     });
     await this.pollTheses();
   }
+  /**
+   * The feed is how updates (calling a coin out again) are seen, and gmgn lists only the callouts themselves. So
+   * while the feed is down, the callouts gmgn lists from wallets holding enough are read one by one, least recently
+   * read first, a couple a round. A callout pump.fun no longer has, or a read that fails or would queue, is skipped
+   * this round; the account lookup and the next round deal with it.
+   */
+  private async updatesWithoutFeed(listed: Listed[], holds: (wallet: string) => boolean, now: number): Promise<Listed[]> {
+    const last = (l: Listed) => this.reread.get(l.calloutId) ?? 0;
+    const due = listed
+      .filter((l) => !l.key && holds(l.wallet) && now - last(l) >= REREAD_MS)
+      .sort((a, b) => last(a) - last(b) || b.createdAt - a.createdAt)
+      .slice(0, REREAD_PER_ROUND);
+    const out: Listed[] = [];
+    for (const l of due) {
+      let ups: Listed[] | null;
+      try { ups = await this.source.updates(l); } catch { break; }
+      if (this.reread.size > 5000) this.reread.clear();
+      this.reread.set(l.calloutId, now);
+      out.push(...(ups ?? []));
+    }
+    return out;
+  }
+
   /** Slow pass over more of the feed, for coins with more holders than one read covers. */
   sweep(): Promise<void> { return this.poll({ pages: 20, sweep: true }); }
 

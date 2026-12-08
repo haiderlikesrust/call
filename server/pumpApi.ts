@@ -53,6 +53,11 @@ export interface Source {
   callouts(): Promise<Listed[] | null>;
   /** null: the callout is gone from pump.fun. Throws when pump.fun does not answer; ask again later. */
   account(l: Listed): Promise<Account | null>;
+  /**
+   * The updates on a callout (calling the coin out again), each as its own event, read from the callout itself.
+   * Only needed while the feed is not answering. null: the callout is gone. Throws when pump.fun does not answer.
+   */
+  updates(l: Listed): Promise<Listed[] | null>;
   /** False once the callout is gone from pump.fun. Throws when pump.fun does not answer. */
   exists(calloutId: string): Promise<boolean>;
   /** pump.fun followers; null when unknown. */
@@ -108,25 +113,39 @@ export function parsePosition(p: any, coinMint: string): Fed | null {
   return { listed, row };
 }
 /**
+ * The updates a callout carries, each as its own event on top of `base`: the update's id, time and text. Replies
+ * (a parent message) and anything malformed are skipped. pump.fun's feed and `/callout/{id}` carry the same list.
+ */
+export function parseUpdates(callout: any, base: Listed): Listed[] {
+  const updates: any[] = Array.isArray(callout?.updates) ? callout.updates : [];
+  const out: Listed[] = [];
+  for (const u of updates) {
+    const createdAt = when(u?.createdAt);
+    if (!UUID.test(u?.id ?? '') || !createdAt || u.parentMessageId) continue;
+    out.push({ ...base, key: `${base.calloutId}/${u.id}`, createdAt, thesis: text(u.content, 280), likes: Number(u.likeCount) || 0 });
+  }
+  return out;
+}
+/**
  * A position's callout and every update on it that the feed carried (read with updatesLimit, newest first). Each is
  * its own event: the update's id, time and text, the author's profile as for the callout.
  */
 export function parsePositionEvents(p: any, coinMint: string): Fed[] {
   const base = parsePosition(p, coinMint);
   if (!base) return [];
-  const out: Fed[] = [base];
-  const updates: any[] = Array.isArray(p.callout?.updates) ? p.callout.updates : [];
-  for (const u of updates) {
-    const createdAt = when(u?.createdAt);
-    if (!UUID.test(u?.id ?? '') || !createdAt || u.parentMessageId) continue;
-    const key = `${base.listed.calloutId}/${u.id}`;
-    const thesis = text(u.content, 280), likes = Number(u.likeCount) || 0;
-    out.push({
-      listed: { ...base.listed, key, createdAt, thesis, likes },
-      row: base.row ? { ...base.row, key, createdAt, thesis, likes } : null,
-    });
-  }
-  return out;
+  return [base, ...parseUpdates(p.callout, base.listed).map((l) => ({
+    listed: l,
+    row: base.row ? { ...base.row, key: l.key, createdAt: l.createdAt, thesis: l.thesis, likes: l.likes } : null,
+  }))];
+}
+/**
+ * The updates on a callout from pump.fun's `/callout/{id}`, for when the feed is not answering: gmgn lists callouts
+ * but never their updates. Only trusted when it is the same callout, on this coin, by this wallet.
+ */
+export function parseDetailUpdates(body: any, l: Listed, coinMint: string): Listed[] | null {
+  const c = body?.callout;
+  if (!c || c.calloutId !== l.calloutId || c.coinMint !== coinMint || c.userId !== l.wallet) return null;
+  return parseUpdates(c, l);
 }
 /** pump.fun's `/callout/{id}`. Only trusted when it is the same callout, on this coin, by this wallet. */
 export function parseDetail(body: any, l: Listed, coinMint: string): Detail | null {
@@ -190,8 +209,11 @@ export interface SourceOpts {
   mint: string;
   /** Rate limits, shared by every source handed the same object (the launchpad's coins share one set). */
   lanes?: Lanes;
-  /** Read gmgn as a backup. On by default. */
-  gmgn?: boolean;
+  /**
+   * Read gmgn's callout list as well as the feed. true (the default): every round, for the non-holders it shows.
+   * 'fallback': only while the feed is failing, to spare gmgn's allowance when many coins share it. false: never.
+   */
+  gmgn?: boolean | 'fallback';
   everyMs?: number;
 }
 
@@ -200,7 +222,9 @@ export class LiveSource implements Source {
   readonly everyMs: number;
   readonly mint: string;
   private readonly lanes: Lanes;
-  private readonly useGmgn: boolean;
+  private readonly useGmgn: boolean | 'fallback';
+  /** The last feed read failed (or none has been made yet). */
+  private feedFailing = true;
   /** Why gmgn was last skipped, or null while it answers. */
   backup: string | null = null;
   /** One reused connection: a steady browser-like client, not a new handshake per call. */
@@ -251,9 +275,11 @@ export class LiveSource implements Source {
       const { body } = await this.get('positions', `${config.pumpFrontendBase}/mint-positions/${this.mint}?${q}`, PUMP);
       if (!Array.isArray(body?.positions)) throw new Error('pump.fun feed: unexpected answer');
       const items: Fed[] = body.positions.flatMap((p: any) => parsePositionEvents(p, this.mint));
+      this.feedFailing = false;
       this.health = { ...this.health, ok: true, note: this.backup ? `live; gmgn backup off (${this.backup})` : 'live' };
       return { items, hasMore: body.hasMore === true && body.positions.length > 0 };
     } catch (e) {
+      this.feedFailing = true;
       this.health = { ...this.health, ok: false, note: e instanceof Error ? e.message : String(e) };
       throw e;
     }
@@ -274,7 +300,7 @@ export class LiveSource implements Source {
   gmgnWait(): number { return this.lanes.gmgn.wait(); }
 
   async callouts() {
-    if (!this.useGmgn) return null;
+    if (!this.useGmgn || (this.useGmgn === 'fallback' && !this.feedFailing)) return null;
     try {
       const out: Listed[] = [];
       let cursor = '';
@@ -319,6 +345,13 @@ export class LiveSource implements Source {
     const o = await this.overview(l.wallet, 60_000);
     if (!o) throw new Error(`pump.fun has no overview for ${l.wallet.slice(0, 6)}`);
     return { ...d, followers: o.followers, isPumpUser: o.isPumpUser, banned: o.banned, isGroup: d.isGroup || o.isGroup };
+  }
+  async updates(l: Listed) {
+    const { status, body } = await this.get('callout', `${config.pumpFrontendBase}/callout/${l.calloutId}`, PUMP);
+    if (status === 404) return null;
+    const out = parseDetailUpdates(body, l, this.mint);
+    if (!out) throw new Error(`pump.fun callout ${l.calloutId.slice(0, 8)}: does not match gmgn`);
+    return out;
   }
   async exists(calloutId: string) {
     const { status, body } = await this.get('callout', `${config.pumpFrontendBase}/callout/${encodeURIComponent(calloutId)}`, PUMP);
