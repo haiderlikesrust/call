@@ -266,6 +266,10 @@ Holdings always come from the chain: one `getProgramAccounts` read of every toke
 for ordering and quick rejections, and a direct read of the wallet's token accounts before anything is admitted or
 paid. Never use the API's `amountHeld` for money.
 
+## Proxy
+
+From 2026-12-08 the holder feed and `/callout/list/{wallet}` answer 403 "Client not allowed" to the VPS and, for the feed, to a home connection too; gmgn answers home connections but serves the VPS a Cloudflare challenge. `/callout/{id}` and `/users/{wallet}` still answer the VPS. With `PROXY_URL` set, the `positions` and `gmgn` lanes use a second client through the proxy (`PROXIED` in `server/pumpApi.ts`); the other lanes stay direct.
+
 ## 7. Data retention
 
 pump.fun's terms ask that API data is not kept past 24 hours. Here:

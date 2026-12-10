@@ -196,6 +196,9 @@ export class Lane {
 }
 
 const IMPIT = { browser: 'chrome', timeout: 15_000 } as const;
+/** The reads pump.fun and gmgn refuse from datacenter addresses. They go through PROXY_URL when it is set. */
+const PROXIED: ReadonlySet<keyof Lanes> = new Set(['positions', 'gmgn']);
+const client = (proxied: boolean) => new Impit(proxied && config.proxyUrl ? { ...IMPIT, proxyUrl: config.proxyUrl } : IMPIT);
 const BROWSER = { accept: 'application/json, text/plain, */*', 'accept-language': 'en-US,en;q=0.9' };
 const PUMP = { ...BROWSER, origin: 'https://pump.fun', referer: 'https://pump.fun/' };
 const GMGN = { ...BROWSER, referer: 'https://gmgn.ai/' };
@@ -227,8 +230,8 @@ export class LiveSource implements Source {
   private feedFailing = true;
   /** Why gmgn was last skipped, or null while it answers. */
   backup: string | null = null;
-  /** One reused connection: a steady browser-like client, not a new handshake per call. */
-  private http = new Impit(IMPIT);
+  /** Reused connections: a steady browser-like client, not a new handshake per call. One direct, one proxied. */
+  private http = { direct: client(false), proxied: client(true) };
   private refused = 0;
   private readonly overviews = new Map<string, { at: number; o: Overview }>();
 
@@ -247,7 +250,8 @@ export class LiveSource implements Source {
     const l = this.lanes[lane];
     if ((lane === 'callout' || lane === 'overview') && l.wait() > 2_000) throw new Error(`pump.fun ${lane}: pausing ${Math.ceil(l.wait() / 1000)}s`);
     await l.turn();
-    const res = await this.http.fetch(url, { headers });
+    const via = PROXIED.has(lane) ? 'proxied' : 'direct';
+    const res = await this.http[via].fetch(url, { headers });
     if (res.headers.get('x-ratelimit-remaining') === '0') l.hold((Number(res.headers.get('x-ratelimit-reset')) || 60) * 1000);
     if (res.status === 429 || res.status === 503) {
       const s = Number(res.headers.get('retry-after')) || Number(res.headers.get('x-ratelimit-reset')) || 5;
@@ -260,7 +264,7 @@ export class LiveSource implements Source {
       // connection after a pause that grows while it keeps happening (5s, 10s, ... up to a minute).
       if (res.status === 403) {
         this.refused = Math.min(this.refused + 1, 12);
-        this.http = new Impit(IMPIT);
+        this.http[via] = client(via === 'proxied');
         l.hold(this.refused * 5_000);
       }
       throw new Error(`${lane} ${res.status} ${body?.message ?? ''}`.trim());
@@ -280,7 +284,7 @@ export class LiveSource implements Source {
       return { items, hasMore: body.hasMore === true && body.positions.length > 0 };
     } catch (e) {
       this.feedFailing = true;
-      this.health = { ...this.health, ok: false, note: e instanceof Error ? e.message : String(e) };
+      this.health = { ...this.health, ok: false, note: (e instanceof Error ? e.message : String(e)).split(/\r?\n/)[0]!.slice(0, 160) };
       throw e;
     }
   }

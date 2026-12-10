@@ -53,3 +53,14 @@ test('values that would quietly do the wrong thing are warned about', () => {
   assert.ok(has(checkSettings({ LAUNCHPAD_SECRET_KEY: SECRET }).warnings, 'PLATFORM_MINT is not set'));
   assert.ok(has(checkSettings({ COIN_MINT: MINT, TREASURY_SECRET_KEY: SECRET }).warnings, 'from an older setup'));
 });
+
+test('a proxy for the blocked reads is accepted with its port, and its password is never printed', () => {
+  for (const p of ['http://user:pa55word@proxy.example.com:8080', 'socks5://user:pa55word@10.0.0.1:1080', 'https://proxy.example.com:443']) {
+    assert.deepEqual(checkSettings({ PROXY_URL: p }), { errors: [], warnings: [] }, p);
+  }
+  for (const p of ['http://user:pa55word@proxy.example.com', 'proxy.example.com:8080', 'ftp://user:pa55word@proxy.example.com:21', '"http://user:pa55word@proxy.example.com:8080"']) {
+    const f = checkSettings({ PROXY_URL: p });
+    assert.ok(has(f.errors, 'PROXY_URL'), p);
+    assert.ok(!f.errors.join(' ').includes('pa55word'), `password printed for ${p}`);
+  }
+});

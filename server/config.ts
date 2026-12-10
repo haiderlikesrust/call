@@ -99,6 +99,11 @@ export const config = {
   gmgnBase: str('GMGN_BASE', 'https://gmgn.ai'),
   /** pump.fun's site API: the holder feed, the callout and the author (followers, pump user, banned). */
   pumpFrontendBase: str('PUMP_FRONTEND_BASE', 'https://frontend-api-v3.pump.fun'),
+  /**
+   * pump.fun's holder feed and gmgn refuse many datacenter addresses. With a proxy set (http://, https://, socks5://,
+   * usually a residential one), those two reads go through it; everything else stays direct.
+   */
+  proxyUrl: str('PROXY_URL'),
 
   rpcUrl: str('RPC_URL', 'https://api.mainnet-beta.solana.com'),
   /** Real transfers happen only with LIVE_PAYOUTS=true and a launchpad key. */

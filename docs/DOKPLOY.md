@@ -73,6 +73,12 @@ The new container logs `[leader] standby`, then `[leader] active`. The old one l
 
 To stop payouts, set `LIVE_PAYOUTS=false` and redeploy. The queue keeps everyone's place.
 
+## When coin pages show no posts
+
+pump.fun's holder feed (`/mint-positions`) and gmgn (pump.fun callouts and FOMO theses) refuse many datacenter servers, this VPS included since 2026-12-08: the coin page's status reads `positions 403 Client not allowed` and FOMO stays "not read yet". pump.fun's per-callout and per-user lookups still answer, but they cannot find new posts on their own.
+
+Set `PROXY_URL` to a residential proxy (`http://user:password@host:port`, or `socks5://…`) and redeploy. Only those two reads go through it, so traffic is small. Then run `npm run doctor` in the application's terminal: the `callout reads` line says which source answers, and through what.
+
 ## When an update does not take
 
 If the site still shows the old version after a deploy (for example launches still closed after setting `LAUNCHPAD_SECRET_KEY`), the new container stopped and Swarm kept the old one: the Docker Terminal lists it as **exited**. Open its logs. A bad setting is named on the `[settings]` lines, for example `RPC_URL must be a full URL starting with https://`. Fix it in **Environment**, save, and deploy again. Secret keys are never printed there.

@@ -16,7 +16,7 @@ const NUMBERS = [
 ] as const;
 const URLS = ['RPC_URL', 'PUMP_FRONTEND_BASE', 'GMGN_BASE', 'JUPITER_BASE', 'SITE_URL', 'X_URL'] as const;
 const CHOICES: Record<string, readonly string[]> = { LIVE_PAYOUTS: ['true', 'false'], DEMO: ['true', 'false'], TRUST_PROXY: ['true', 'false'], FOMO_ENABLED: ['true', 'false'] };
-const OTHER = ['LAUNCHPAD_SECRET_KEY', 'PLATFORM_MINT', 'METEORA_CONFIG', 'EXCLUDE_WALLETS', 'HIDE_COINS', 'JUPITER_API_KEY', 'SITE_NAME', 'DATA_DIR', 'HOST'] as const;
+const OTHER = ['PROXY_URL', 'LAUNCHPAD_SECRET_KEY', 'PLATFORM_MINT', 'METEORA_CONFIG', 'EXCLUDE_WALLETS', 'HIDE_COINS', 'JUPITER_API_KEY', 'SITE_NAME', 'DATA_DIR', 'HOST'] as const;
 /** Settings from the Callout and Holler setups this site replaced. Nothing reads them any more. */
 const RETIRED: Record<string, string> = {
   PUMP_IPFS_URL: 'nothing: coins launch on Meteora and their metadata is hosted on this site (SITE_URL)',
@@ -84,6 +84,15 @@ export function checkSettings(env: Record<string, string | undefined>): Findings
     try { ok = ['http:', 'https:'].includes(new URL(v).protocol); } catch { /* not a URL */ }
     // RPC URLs often carry an API key, so only the start is shown.
     if (!ok) out.errors.push(`${k} must be a full URL starting with https:// (got "${v.slice(0, 12)}…").`);
+  }
+  // A proxy URL usually carries a password, so none of it is printed.
+  const proxy = get('PROXY_URL');
+  if (proxy) {
+    let ok = false;
+    // The port is checked as written: the URL parser drops a default one such as :443.
+    try { const u = new URL(proxy); ok = ['http:', 'https:', 'socks4:', 'socks5:', 'socks5h:'].includes(u.protocol) && !!u.hostname && /:\d+\/?$/.test(proxy); } catch { /* not a URL */ }
+    if (quoted(proxy)) out.errors.push('PROXY_URL has quotes around it. Remove them.');
+    else if (!ok) out.errors.push('PROXY_URL must look like http://user:password@host:port (or https://, socks5://), with the port.');
   }
   for (const [k, allowed] of Object.entries(CHOICES)) {
     const v = get(k);

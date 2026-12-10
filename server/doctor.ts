@@ -5,6 +5,7 @@ import { LAMPORTS, SOL_MINT, USDC_MINT, config, fomo, launchpad, meteora, mode, 
 import { keypair } from './chain.ts';
 import { Meteora, PROTOCOL_PCT, configProblems } from './launchpad/meteora.ts';
 import { Registry } from './launchpad/registry.ts';
+import { LiveSource } from './pumpApi.ts';
 import { checkSettings, report } from './settings.ts';
 
 if (report(checkSettings(process.env), 'npm run doctor')) process.exit(1);
@@ -65,6 +66,18 @@ await check('coins', async () => {
   const live = registry.coins('live');
   const old = live.filter((c) => c.venue === 'pump').length;
   return `${live.length} launched here${old ? ` (${old} of them on pump.fun, from before the move)` : ''}, ${registry.coins('pending').length} waiting to land, ${(Number(registry.feesSol()) / LAMPORTS).toFixed(4)} SOL claimed in fees`;
+});
+await check('callout reads', async () => {
+  // pump.fun's holder feed and gmgn's lists are how posts are found; both refuse many datacenter addresses.
+  const mint = launchpad.platformMint || registry.coins('live')[0]?.mint || USDC_MINT;
+  const src = new LiveSource({ mint, gmgn: true });
+  const via = config.proxyUrl ? 'through PROXY_URL' : 'direct';
+  const why = (e: unknown) => (e instanceof Error ? e.message : String(e)).split(/\r?\n/)[0]!.slice(0, 80);
+  const feed = await src.positions(0).then(() => null, why);
+  const gmgn = await src.gmgnPage('pump', '').then(() => null, why);
+  if (feed && gmgn) fail(`pump.fun feed (${feed}) and gmgn (${gmgn}) both refuse this server, ${via}. No callouts or FOMO theses can be found. ${config.proxyUrl ? 'Check the proxy, or try another one' : 'Set PROXY_URL to a residential proxy'}`);
+  if (gmgn) fail(`pump.fun feed answers but gmgn refuses (${gmgn}), ${via}: FOMO theses cannot be read${config.proxyUrl ? '' : '. Set PROXY_URL to a residential proxy'}`);
+  return `${feed ? `pump.fun feed refused (${feed}), gmgn answers: callouts are found through gmgn` : 'pump.fun feed and gmgn both answer'}, ${via}`;
 });
 console.log(`  split ${split.reward}% the coin's voices (in USDC) / ${split.burn}% buyback and burn / ${split.platform}% the platform coin's voices`);
 console.log(`  channels: pump.fun callouts${fomo.enabled ? ' and FOMO theses (read from gmgn)' : ' only (FOMO_ENABLED=false)'}; the louder one is paid up to ${1 + rules.sideSwing}x, the quieter down to ${1 - rules.sideSwing}x`);
