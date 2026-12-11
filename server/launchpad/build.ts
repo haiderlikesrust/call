@@ -1,12 +1,17 @@
-// Builds a launch: metadata, then one transaction that creates the coin on Meteora's bonding curve paired to SOL
-// (under this site's config, so its trading fee is paid to the launchpad wallet), makes the launcher's optional
-// first buy, and pays the launch fee. The launcher signs and pays for it in their own wallet; the server signs
-// only for the new mint and as the pool's creator, and simulates the whole thing before handing it over.
+// Builds a launch: metadata, then one transaction that creates the coin on pump.fun paired to SOL, gives it its
+// own fee-sharing vault paying the launchpad wallet, makes the launcher's optional first buy, and pays the launch fee.
+// The launcher signs and pays for it in their own wallet; the server signs only for the new mint and the
+// fee-sharing setup, and simulates the whole thing before handing it over.
+//
+// Coins launched while the site was on Meteora keep trading and claiming there; only landed() still reads Meteora.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import {
   AddressLookupTableAccount, AddressLookupTableProgram, ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram,
   TransactionMessage, VersionedTransaction, type TransactionInstruction,
 } from '@solana/web3.js';
+import { TOKEN_2022_PROGRAM_ID } from '@solana/spl-token';
+import { OnlinePumpSdk, PUMP_SDK, bondingCurvePda, feeSharingConfigPda, getBuyV3TokenAmountFromQuoteAmount, isSolLikeQuoteMint, newBondingCurve } from '@pump-fun/pump-sdk';
+import BN from 'bn.js';
 import { LAMPORTS, config, launchpad } from '../config.ts';
 import type { Meteora } from './meteora.ts';
 import type { Registry } from './registry.ts';
@@ -26,8 +31,15 @@ export class LaunchError extends Error {}
 
 const IMAGE: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
 const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-/** What Meteora and Solana charge to create the coin's accounts and metadata, roughly, in lamports. */
-const CREATE_COST = 35_000_000n;
+/** What pump.fun and Solana charge to create the coin's accounts and fee vault, roughly, in lamports. */
+const CREATE_COST = 30_000_000n;
+/**
+ * The launchpad wallet pays for each coin's fee-sharing vault (about 0.003 SOL) before the launch fee reaches it in
+ * the same transaction, so it must hold this much to sign a launch.
+ */
+const VAULT_RENT = 5_000_000n;
+/** pump.fun's creator fee when it cannot be read from its settings: 0.3% of every buy and sell (Dec 2026). */
+export const PUMP_CREATOR_FEE_PCT = 0.3;
 
 /** Checks the form. Everything is trimmed and bounded the way token metadata bounds it. */
 export function validate(raw: Record<string, unknown>): LaunchInput & { bytes: Buffer; type: string } {
@@ -81,7 +93,7 @@ export function hostMetadata(input: LaunchInput & { bytes: Buffer; type: string 
   writeFileSync(`${dir}/${file}`, input.bytes);
   const image = `${launchpad.siteUrl}/media/${file}`;
   const meta = {
-    name: input.name, symbol: input.symbol, description: input.description, image, createdOn: launchpad.siteUrl,
+    name: input.name, symbol: input.symbol, description: input.description, image, showName: true, createdOn: launchpad.siteUrl,
     ...(input.twitter ? { twitter: input.twitter } : {}), ...(input.telegram ? { telegram: input.telegram } : {}), ...(input.website ? { website: input.website } : {}),
   };
   writeFileSync(`${dir}/${mint}.json`, JSON.stringify(meta));
@@ -91,14 +103,24 @@ export function hostMetadata(input: LaunchInput & { bytes: Buffer; type: string 
 }
 
 /** The instructions of a launch. Also used to find which accounts every launch shares, for the lookup table. */
-async function launchIxs(m: Meteora, lp: PublicKey, mint: PublicKey, user: PublicKey, meta: { name: string; symbol: string; uri: string }, devBuy: bigint, feeLamports: number) {
+export async function launchIxs(online: OnlinePumpSdk, lp: PublicKey, mint: PublicKey, user: PublicKey, meta: { name: string; symbol: string; uri: string }, devBuy: bigint, feeLamports: number) {
   const ixs: TransactionInstruction[] = [
     ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }),
     ComputeBudgetProgram.setComputeUnitPrice({ microLamports: config.priorityMicroLamports }),
-    // Paired with SOL under this site's config: the trading fee is in SOL and its claimer is the launchpad wallet.
-    // The first buy pays that fee like any other trade, so it funds the coin's voices from the first block.
-    ...(await m.launchIxs({ mint, payer: user, creator: lp, name: meta.name, symbol: meta.symbol, uri: meta.uri, firstBuy: devBuy })),
+    // No quote mint: the coin trades against SOL, so its creator fees arrive in SOL.
+    await PUMP_SDK.createV2Instruction({ mint, name: meta.name, symbol: meta.symbol, uri: meta.uri, creator: lp, user, mayhemMode: false }),
+    // Moves the coin's creator to its own fee-sharing config, whose vault pays the launchpad wallet: fees stay per coin.
+    await PUMP_SDK.createFeeSharingConfig({ creator: lp, mint, pool: null }),
   ];
+  if (devBuy > 0n) {
+    const [global, feeConfig] = await Promise.all([online.fetchGlobal(), online.fetchFeeConfig()]);
+    const curve = newBondingCurve(global);
+    curve.creator = feeSharingConfigPda(mint);
+    const amount = new BN(devBuy.toString());
+    const out = getBuyV3TokenAmountFromQuoteAmount({ global, feeConfig, mintSupply: curve.tokenTotalSupply, bondingCurve: curve, amount, curveBaseTokenBalance: curve.realTokenReserves, quoteTransferFee: null });
+    // v3 keeps the creator fee on the curve until it is swept into the coin's own vault, so even this first buy pays the coin's callers.
+    ixs.push(...(await PUMP_SDK.buyExactQuoteInV3Instructions({ bondingCurve: curve, associatedUserAccountInfo: null, mint, user, amount: out, quoteAmount: amount, slippage: 1, tokenProgram: TOKEN_2022_PROGRAM_ID })));
+  }
   if (feeLamports > 0) ixs.push(SystemProgram.transfer({ fromPubkey: user, toPubkey: lp, lamports: feeLamports }));
   return ixs;
 }
@@ -106,24 +128,30 @@ const keysOf = (ixs: TransactionInstruction[]) => new Set(ixs.flatMap((ix) => [i
 
 export class Launcher {
   readonly conn: Connection;
-  readonly meteora: Meteora;
+  readonly online: OnlinePumpSdk;
   private table: AddressLookupTableAccount | null = null;
   private tableBusy: Promise<AddressLookupTableAccount> | null = null;
 
   readonly key: Keypair;
   private readonly registry: Registry;
 
-  constructor(key: Keypair, registry: Registry, conn: Connection, meteora: Meteora) {
+  constructor(key: Keypair, registry: Registry, conn: Connection) {
     this.key = key;
     this.registry = registry;
     this.conn = conn;
-    this.meteora = meteora;
+    this.online = new OnlinePumpSdk(this.conn as never);
+  }
+
+  /** pump.fun's creator fee on a new coin, in percent of each trade: what a coin here earns its voices. */
+  async creatorFeePct(): Promise<number> {
+    const f = await this.online.fetchFeeConfig();
+    const bps = f.feeTiers[0]?.fees.creatorFeeBps ?? f.flatFees.creatorFeeBps;
+    return Number(bps.toString()) / 100;
   }
 
   /**
    * A launch with a first buy needs more accounts than one transaction holds. The accounts every launch shares
-   * (Meteora's programs, this site's config, wrapped SOL) go into one lookup table, created once by the launchpad
-   * wallet (~0.003 SOL). A different config gets its own table.
+   * (pump.fun's programs and settings) go into one lookup table, created once by the launchpad wallet (~0.003 SOL).
    */
   lookupTable(): Promise<AddressLookupTableAccount> {
     if (this.table) return Promise.resolve(this.table);
@@ -131,7 +159,7 @@ export class Launcher {
     return this.tableBusy;
   }
   private async loadOrCreateTable(): Promise<AddressLookupTableAccount> {
-    const slotKey = `lookup_table:${this.meteora.config.toBase58()}`;
+    const slotKey = 'lookup_table:pump';
     const saved = this.registry.get(slotKey);
     if (saved) {
       const t = (await this.conn.getAddressLookupTable(new PublicKey(saved))).value;
@@ -143,8 +171,8 @@ export class Launcher {
       throw new LaunchError('Launches are paused for a moment. Try again later.');
     }
     // Two launches for different coins and wallets: what they have in common is fixed.
-    const a = keysOf(await launchIxs(this.meteora, lp, Keypair.generate().publicKey, Keypair.generate().publicKey, { name: 'a', symbol: 'a', uri: 'a' }, 1_000_000n, 1));
-    const b = keysOf(await launchIxs(this.meteora, lp, Keypair.generate().publicKey, Keypair.generate().publicKey, { name: 'b', symbol: 'b', uri: 'b' }, 1_000_000n, 1));
+    const a = keysOf(await launchIxs(this.online, lp, Keypair.generate().publicKey, Keypair.generate().publicKey, { name: 'a', symbol: 'a', uri: 'a' }, 1_000_000n, 1));
+    const b = keysOf(await launchIxs(this.online, lp, Keypair.generate().publicKey, Keypair.generate().publicKey, { name: 'b', symbol: 'b', uri: 'b' }, 1_000_000n, 1));
     const fixed = [...a].filter((k) => b.has(k) && k !== lp.toBase58()).map((k) => new PublicKey(k));
     const slot = await this.conn.getSlot('finalized');
     const [create, address] = AddressLookupTableProgram.createLookupTable({ authority: lp, payer: lp, recentSlot: slot });
@@ -177,14 +205,18 @@ export class Launcher {
     const mint = Keypair.generate();
     const devBuy = BigInt(Math.round(input.devBuy * LAMPORTS));
     const feeLamports = Math.round(launchpad.feeSol * LAMPORTS);
-    const solHave = BigInt(await this.conn.getBalance(user));
-    // The launch fee, what it costs to create the coin's accounts, and the first buy (its trading fee comes out of it).
-    const need = BigInt(feeLamports) + CREATE_COST + devBuy;
+    const [solHave, lpHave] = (await Promise.all([this.conn.getBalance(user), this.conn.getBalance(lp)])).map(BigInt) as [bigint, bigint];
+    if (lpHave < VAULT_RENT) {
+      console.error(`[launchpad] the launchpad wallet ${lp.toBase58()} holds ${Number(lpHave) / LAMPORTS} SOL: each launch needs about 0.003 SOL from it up front. Add 0.05 SOL or more`);
+      throw new LaunchError('Launches are paused for a moment. Try again later.');
+    }
+    // The launch fee, what pump.fun charges to create the coin, and the first buy with its trading fee.
+    const need = BigInt(feeLamports) + CREATE_COST + (devBuy * 102n) / 100n;
     if (solHave < need) {
-      throw new LaunchError(`That wallet needs about ${(Number(need) / LAMPORTS).toFixed(3)} SOL: the ${launchpad.feeSol} SOL launch fee, the cost of creating the coin${devBuy > 0n ? ' and the first buy' : ''}.`);
+      throw new LaunchError(`That wallet needs about ${(Number(need) / LAMPORTS).toFixed(3)} SOL: the ${launchpad.feeSol} SOL launch fee, pump.fun's cost to create the coin${devBuy > 0n ? ' and the first buy' : ''}.`);
     }
     const meta = hostMetadata(input, mint.publicKey.toBase58());
-    const ixs = await launchIxs(this.meteora, lp, mint.publicKey, user, { name: input.name, symbol: input.symbol, uri: meta.uri }, devBuy, feeLamports);
+    const ixs = await launchIxs(this.online, lp, mint.publicKey, user, { name: input.name, symbol: input.symbol, uri: meta.uri }, devBuy, feeLamports);
     const { blockhash, lastValidBlockHeight } = await this.conn.getLatestBlockhash('confirmed');
     const tx = new VersionedTransaction(new TransactionMessage({ payerKey: user, recentBlockhash: blockhash, instructions: ixs }).compileToV0Message([table]));
     if (tx.serialize().length > 1232) throw new LaunchError('The launch does not fit in one transaction. Try again without the first buy.');
@@ -193,18 +225,22 @@ export class Launcher {
     if (sim.value.err) {
       const logs = (sim.value.logs ?? []).join(' ');
       console.warn('[launchpad] launch simulation failed:', JSON.stringify(sim.value.err), logs.slice(-400));
-      throw new LaunchError(/insufficient|0x1\b/i.test(logs) ? 'That wallet cannot cover the launch. Add SOL and try again.' : 'Meteora refused this launch right now. Try again in a minute.');
+      throw new LaunchError(/insufficient|0x1\b/i.test(logs) ? 'That wallet cannot cover the launch. Add SOL and try again.' : 'pump.fun refused this launch right now. Try again in a minute.');
     }
     tx.sign([mint, this.key]);
     return { mint: mint.publicKey.toBase58(), tx: Buffer.from(tx.serialize()).toString('base64'), lastValid: lastValidBlockHeight, uri: meta.uri, image: meta.image };
   }
 
   /**
-   * Whether a launch landed: the coin's curve exists under the config it was prepared with, with the launchpad
-   * wallet as its creator.
+   * Whether a launch landed. On pump.fun: the coin exists, paired to SOL, with its fees going to its own sharing
+   * vault. A launch prepared while the site was on Meteora is looked for under the config it was prepared with.
    */
-  landed(mint: string, under: Meteora = this.meteora): Promise<boolean> {
-    return under.landed(new PublicKey(mint), this.key.publicKey);
+  async landed(mint: string, meteora: Meteora | null = null): Promise<boolean> {
+    if (meteora) return meteora.landed(new PublicKey(mint), this.key.publicKey);
+    const acc = await this.conn.getAccountInfo(bondingCurvePda(new PublicKey(mint)));
+    if (!acc) return false;
+    const curve = PUMP_SDK.decodeBondingCurve(acc as never);
+    return isSolLikeQuoteMint(curve.quoteMint) && curve.creator.equals(feeSharingConfigPda(new PublicKey(mint)));
   }
   async expired(lastValid: number): Promise<boolean> {
     return (await this.conn.getBlockHeight('confirmed')) > lastValid;

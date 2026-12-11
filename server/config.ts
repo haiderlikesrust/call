@@ -88,7 +88,7 @@ export type Rules = typeof rules;
 const dataDir = str('DATA_DIR', 'data').replace(/[\\/]+$/, '') || '.';
 
 export const config = {
-  siteName: str('SITE_NAME', 'Tug'),
+  siteName: str('SITE_NAME', 'Loudr'),
   /** The site's own X account; empty hides the link. */
   xUrl: str('X_URL'),
   port: num('PORT', 8787),

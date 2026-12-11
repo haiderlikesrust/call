@@ -11,5 +11,5 @@ export const LAMPORTS = 1_000_000_000;
  */
 export type Platform = 'pump' | 'fomo';
 export const PLATFORMS: readonly Platform[] = ['pump', 'fomo'];
-/** Where a coin trades and where its fees are claimed from. 'pump' is for coins launched before the move to Meteora. */
+/** Where a coin trades and where its fees are claimed from. 'pump' for every new coin; 'meteora' for the ones launched Dec 8 to 11, 2026. */
 export type Venue = 'meteora' | 'pump';

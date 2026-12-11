@@ -1,6 +1,6 @@
-# Deploy Tug on Dokploy (zero-downtime updates)
+# Deploy Loudr on Dokploy (zero-downtime updates)
 
-Tug is the site that was Holler, and runs as the same Dokploy application, `holler`. On 2026-12-08 Tug started from an empty ledger: the data mount was moved from the volume `holler-data` to a new volume `tug-data`. `holler-data` is still on the server, untouched: it holds Holler's coins, who was paid, and the images and metadata of Holler coins (served at `holler.lol/media/…`). Do not delete it while anyone may still need that record.
+Loudr is the site that was Holler (then Tug), and runs as the same Dokploy application, `holler`. On 2026-12-08 it started from an empty ledger: the data mount was moved from the volume `holler-data` to a new volume `tug-data`. `holler-data` is still on the server, untouched: it holds Holler's coins, who was paid, and the images and metadata of Holler coins (served at `holler.lol/media/…`). Do not delete it while anyone may still need that record.
 
 The app is one Docker image (the [`Dockerfile`](../Dockerfile) at the repo root): a Node server for the site, the API and the payout worker. The coin registry and each coin's payout ledger are SQLite files on a Docker volume, so there is no database service to run.
 
@@ -64,12 +64,12 @@ The new container logs `[leader] standby`, then `[leader] active`. The old one l
 ## Go live
 
 1. **Launchpad wallet.** Create a new wallet, fund it with about 0.1 SOL, set `LAUNCHPAD_SECRET_KEY`, `RPC_URL` and `JUPITER_API_KEY`, keep `LIVE_PAYOUTS=false`, redeploy.
-2. **Meteora config.** In the application's terminal: `npm run meteora:setup` prints the config every coin will be launched with (the fee, the curve, locked liquidity). When it reads right, `npm run meteora:setup -- --send` creates it: one transaction from the launchpad wallet, about 0.01 SOL. The key is saved on the data volume and launches open within seconds, no redeploy needed. The config cannot be edited afterwards.
+2. **Launches** open as soon as the wallet is set: coins go live on pump.fun, paired with SOL. The first launch creates a lookup table from the launchpad wallet (about 0.003 SOL). No Meteora config is needed; `npm run meteora:setup` only matters for coins launched while the site was on Meteora (Dec 8 to Dec 11, 2026).
 3. **Platform coin.** Launch it through the site's own Launch page, then set `PLATFORM_MINT` to its mint and redeploy.
-4. In the application's terminal: `npm run doctor`. Fix anything marked `FIX` (wallet SOL, the SOL to USDC route, the Meteora config, the platform coin).
+4. In the application's terminal: `npm run doctor`. Fix anything marked `FIX` (wallet SOL, the SOL to USDC route, the platform coin, the callout reads).
 5. **Rehearse with a throwaway coin first.** Launch one, make a few small trades, post a callout on pump.fun and a thesis on FOMO from a wallet that holds it, and watch the coin's page: both channels should fill in, and posts should mature. Nothing is paid while `LIVE_PAYOUTS=false`.
 6. Set `LIVE_PAYOUTS=true`, redeploy. Posts collected during the rehearsal are dropped on the first live start, so nobody is paid for those. Fees are claimed in SOL, swapped to USDC, and paid out from there.
-7. Check the first claim, swap and payout receipts on Solscan. Take the throwaway coin through graduation once (buy the curve out) and check that its pool appears on Meteora and its next fee claim lands: Meteora's keeper normally migrates a completed curve within minutes.
+7. Check the first claim, swap and payout receipts on Solscan. When a coin graduates to PumpSwap, check that its next fee claim still lands.
 
 To stop payouts, set `LIVE_PAYOUTS=false` and redeploy. The queue keeps everyone's place.
 

@@ -2,10 +2,10 @@
 import { createHash } from 'node:crypto';
 import bs58 from 'bs58';
 
-const mint = (seed: string) => bs58.encode(createHash('sha256').update(`tug-demo:${seed}`).digest()).slice(0, 44);
+const mint = (seed: string) => bs58.encode(createHash('sha256').update(`loudr-demo:${seed}`).digest()).slice(0, 44);
 
 const coins = [
-  { name: 'Tug', symbol: 'TUG', description: 'The platform coin. A slice of every coin launched here is paid to the people who call this one out or write it up.', ageHours: 300 },
+  { name: 'Loudr', symbol: 'LOUD', description: 'The platform coin. A slice of every coin launched here is paid to the people who call this one out or write it up.', ageHours: 300 },
   { name: 'Moth Lamp', symbol: 'MOTH', description: 'It goes toward the light. So do the voices.', ageHours: 2 },
   { name: 'Soup Season', symbol: 'SOUP', description: 'Warm, salty, and paid out in USDC.', ageHours: 7 },
   { name: 'Tiny Crane', symbol: 'CRANE', description: 'Lifts small bags very high.', ageHours: 15 },

@@ -13,7 +13,7 @@ export interface Coin {
   mint: string; name: string; symbol: string; description: string; image: string; uri: string;
   website: string | null; twitter: string | null; telegram: string | null;
   launcher: string; created_at: number; status: CoinStatus; last_valid: number; dev_buy: string;
-  /** Where it trades and where its fees are claimed: Meteora, or pump.fun for coins launched before the move. */
+  /** Where it trades and where its fees are claimed: pump.fun, or Meteora for the coins launched while the site was on it. */
   venue: Venue;
   /**
    * The Meteora config key the coin was launched under. Its curve and pool addresses follow from it, so it is kept

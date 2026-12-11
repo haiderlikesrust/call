@@ -1,6 +1,6 @@
 # Reading FOMO theses
 
-How Tug finds, reads and judges theses posted about a coin in the FOMO app (fomo.family): the right channel.
+How Loudr finds, reads and judges theses posted about a coin in the FOMO app (fomo.family): the right channel.
 Checked against a live answer on 2026-11-29. The endpoint is gmgn's own site API, not a documented public one, and
 can change without notice. Re-check the shape below before relying on it.
 

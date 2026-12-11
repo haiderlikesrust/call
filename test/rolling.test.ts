@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { LeaderLock } from '../server/leader.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const dir = () => mkdtempSync(join(tmpdir(), 'tug-'));
+const dir = () => mkdtempSync(join(tmpdir(), 'loudr-'));
 const start = (port: number, data: string): ChildProcess =>
   fork('server/index.ts', { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env: { ...process.env, NODE_ENV: 'production', DEMO: '', LAUNCHPAD_SECRET_KEY: '', PLATFORM_MINT: '', HOST: '127.0.0.1', PORT: String(port), DATA_DIR: data } });
 const health = async (port: number) => {

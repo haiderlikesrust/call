@@ -1,7 +1,8 @@
 import { Component, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MotionConfig } from 'motion/react';
-import '@fontsource-variable/manrope';
+import '@fontsource-variable/bricolage-grotesque';
+import '@fontsource-variable/dm-sans';
 import '@fontsource-variable/geist-mono';
 import './styles.css';
 import { App } from './App.tsx';
@@ -15,9 +16,9 @@ class Recover extends Component<{ children: ReactNode }, { failed: boolean }> {
   static getDerivedStateFromError() { return { failed: true }; }
   componentDidCatch() {
     try {
-      const last = Number(sessionStorage.getItem('tug-recovered') ?? 0);
+      const last = Number(sessionStorage.getItem('loudr-recovered') ?? 0);
       if (Date.now() - last > 60_000) {
-        sessionStorage.setItem('tug-recovered', String(Date.now()));
+        sessionStorage.setItem('loudr-recovered', String(Date.now()));
         location.reload();
       }
     } catch { /* storage blocked: the button below still works */ }

@@ -40,8 +40,10 @@ await check('SOL to USDC route', async () => {
 });
 
 const configKey = meteora.config || registry.get('meteora_config');
-await check('Meteora config', async () => {
-  if (!configKey) fail('there is none yet. Run `npm run meteora:setup` to see it, then `npm run meteora:setup -- --send` to create it. Until then launches stay closed');
+const onMeteora = registry.coins('live').filter((c) => c.venue === 'meteora').length + registry.coins('pending').filter((c) => c.venue === 'meteora').length;
+if (onMeteora) await check('Meteora config', async () => {
+  // New coins launch on pump.fun. This is for the ones launched while the site was on Meteora.
+  if (!configKey) fail(`${onMeteora} coin(s) trade on Meteora, but no config is on record. Set METEORA_CONFIG to the one they were launched under`);
   const cfg = await new DynamicBondingCurveClient(conn, 'confirmed').state.getPoolConfig(configKey!);
   if (!cfg) fail(`${configKey} is not a Meteora config on this network`);
   const wrong = key ? configProblems(cfg!, key.publicKey) : [];
@@ -59,13 +61,13 @@ await check('platform coin', async () => {
     if (!configKey || !key) fail('it trades on Meteora, which needs the config and the launchpad wallet above');
     if (!(await new Meteora(conn, listed!.config ?? configKey!).landed(new PublicKey(launchpad.platformMint), key!.publicKey))) fail('its Meteora curve was not found under the config it was launched with');
   }
-  return `${listed!.name} ($${listed!.symbol}), on ${listed!.venue === 'meteora' ? 'Meteora' : 'pump.fun (launched before the move to Meteora)'}`;
+  return `${listed!.name} ($${listed!.symbol}), on ${listed!.venue === 'meteora' ? 'Meteora' : 'pump.fun'}`;
 });
 
 await check('coins', async () => {
   const live = registry.coins('live');
-  const old = live.filter((c) => c.venue === 'pump').length;
-  return `${live.length} launched here${old ? ` (${old} of them on pump.fun, from before the move)` : ''}, ${registry.coins('pending').length} waiting to land, ${(Number(registry.feesSol()) / LAMPORTS).toFixed(4)} SOL claimed in fees`;
+  const met = live.filter((c) => c.venue === 'meteora').length;
+  return `${live.length} launched here${met ? ` (${met} of them on Meteora)` : ''}, ${registry.coins('pending').length} waiting to land, ${(Number(registry.feesSol()) / LAMPORTS).toFixed(4)} SOL claimed in fees`;
 });
 await check('callout reads', async () => {
   // pump.fun's holder feed and gmgn's lists are how posts are found; both refuse many datacenter addresses.

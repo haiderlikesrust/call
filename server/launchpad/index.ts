@@ -1,8 +1,9 @@
 // The launchpad, which is the whole site: coins launched here, each run by its own payout engine over its own ledger
 // file. They share the launchpad wallet, one gentle set of pump.fun and gmgn rate limits, and take turns.
 //
-// Coins trade on Meteora with a fee on every buy and sell that is paid to the launchpad wallet. Each coin has two
-// channels of voices: callouts on pump.fun and theses on FOMO.
+// Coins launch on pump.fun paired with SOL. Each has its own fee-sharing vault, so pump.fun's creator fee on every
+// buy and sell is paid to the launchpad wallet, coin by coin. Coins launched while the site was on Meteora keep
+// claiming there. Each coin has two channels of voices: callouts on pump.fun and theses on FOMO.
 //
 // One of them can be the platform coin (PLATFORM_MINT). It is launched here like any other, keeps all of its own
 // fees, and is also paid the platform share of every other coin's fees.
@@ -17,7 +18,7 @@ import { Lane, LiveSource, type Lanes } from '../pumpApi.ts';
 import { UNIT } from '../rewards.ts';
 import { Store } from '../store.ts';
 import { snapshot } from '../view.ts';
-import { LaunchError, Launcher, validate } from './build.ts';
+import { LaunchError, Launcher, PUMP_CREATOR_FEE_PCT, validate } from './build.ts';
 import { LaunchChain } from './chain.ts';
 import { Meteora, PROTOCOL_PCT } from './meteora.ts';
 import { Registry, type Coin } from './registry.ts';
@@ -51,7 +52,9 @@ export class Launchpad {
   readonly registry: Registry;
   readonly key: Keypair | null;
   readonly mode: Mode;
-  private launcher: Launcher | null = null;
+  private readonly launcher: Launcher | null;
+  /** pump.fun's creator fee on new coins, in percent; read from its settings once launches are open. */
+  private pumpFeePct = PUMP_CREATOR_FEE_PCT;
   private meteora: Meteora | null = null;
   /** One reader per Meteora config: coins launched under an earlier config keep claiming from it. */
   private readonly venues = new Map<string, Meteora>();
@@ -78,21 +81,19 @@ export class Launchpad {
     this.registry = new Registry(demo ? ':memory:' : launchpad.dir);
     this.key = !demo && launchpad.secret ? keypair(launchpad.secret) : null;
     this.conn = demo ? null : new Connection(config.rpcUrl, 'confirmed');
-    this.venue();
+    this.launcher = this.key && this.conn ? new Launcher(this.key, this.registry, this.conn) : null;
     if (demo) this.seedDemo();
   }
 
   /**
-   * This site's Meteora config, once there is one: METEORA_CONFIG, or the key `npm run meteora:setup` saved in the
-   * data folder. Looked for again until found, so launches open without a restart after the setup is run.
+   * The Meteora config coins were launched under before the move to pump.fun: METEORA_CONFIG, or the key
+   * `npm run meteora:setup` saved. Only for coins that have no config of their own on record.
    */
   private venue(): Meteora | null {
     if (this.meteora || !this.conn) return this.meteora;
     const address = meteoraSettings.config || this.registry.get('meteora_config');
     if (!address) return null;
-    this.meteora = this.venueAt(address);
-    if (this.key && this.meteora) this.launcher = new Launcher(this.key, this.registry, this.conn, this.meteora);
-    return this.meteora;
+    return (this.meteora = this.venueAt(address));
   }
 
   private venueAt(config: string): Meteora | null {
@@ -102,8 +103,8 @@ export class Launchpad {
     return m;
   }
 
-  /** Launches are open with a launchpad wallet and a Meteora config, outside the demo. */
-  get canLaunch(): boolean { this.venue(); return this.launcher !== null; }
+  /** Launches are open with a launchpad wallet, outside the demo. */
+  get canLaunch(): boolean { return this.launcher !== null; }
   isPlatform(mint: string): boolean { return !!launchpad.platformMint && mint === launchpad.platformMint; }
   get platformMint(): string | null { return launchpad.platformMint || (this.mode === 'demo' ? DEMO_COINS[0]!.mint : null); }
 
@@ -152,8 +153,14 @@ export class Launchpad {
   start(loop: (ms: () => number, fn: () => Promise<unknown>) => void): void {
     if (this.mode === 'demo') return this.runDemo(loop);
     this.sync();
-    if (this.venue() && this.launcher) void this.launcher.lookupTable().catch((e) => console.error('[launchpad] lookup table:', e instanceof Error ? e.message : e));
-    else if (this.key) console.warn('[launchpad] no Meteora config yet: launches stay closed until `npm run meteora:setup` has been run');
+    if (this.launcher) {
+      const launcher = this.launcher;
+      void launcher.lookupTable().catch((e) => console.error('[launchpad] lookup table:', e instanceof Error ? e.message : e));
+      loop(() => 3_600_000, async () => {
+        const pct = await launcher.creatorFeePct();
+        if (pct > 0 && pct !== this.pumpFeePct) { this.pumpFeePct = pct; this.listCache = null; }
+      });
+    }
     loop(() => 10_000, () => this.checkLaunches());
     // One coin at a time, round robin; the shared limits pace them.
     loop(() => 1_000, () => this.pollNext());
@@ -189,7 +196,8 @@ export class Launchpad {
     for (const c of this.registry.coins('pending')) await this.check(c).catch((e) => console.error('[launchpad] check:', e instanceof Error ? e.message : e));
   }
   private async check(c: Coin): Promise<Coin['status']> {
-    if (await this.launcher!.landed(c.mint, (c.config && this.venueAt(c.config)) || undefined)) {
+    const meteora = c.venue === 'meteora' ? (c.config ? this.venueAt(c.config) : this.venue()) : null;
+    if (await this.launcher!.landed(c.mint, meteora)) {
       this.registry.setStatus(c.mint, 'live', Date.now());
       console.log(`[launchpad] ${c.symbol} launched: ${c.mint}`);
       this.sync();
@@ -206,7 +214,7 @@ export class Launchpad {
 
   private seedDemo(): void {
     const now = Date.now();
-    DEMO_COINS.forEach((c, i) => this.registry.addCoin({ ...c, image: '', uri: '', created_at: now - c.ageHours * 3_600_000, last_valid: 0, dev_buy: '0', launcher: `demo-launcher-${i}`, venue: 'meteora' }, 'live'));
+    DEMO_COINS.forEach((c, i) => this.registry.addCoin({ ...c, image: '', uri: '', created_at: now - c.ageHours * 3_600_000, last_valid: 0, dev_buy: '0', launcher: `demo-launcher-${i}`, venue: 'pump' }, 'live'));
     this.sync();
   }
   /** Invented callouts and fees on every demo coin, driving the real engines with the real reward maths. */
@@ -234,15 +242,13 @@ export class Launchpad {
   // ---------------------------------------------------------------- launching
 
   async prepare(body: Record<string, unknown>) {
-    this.venue();
     if (!this.launcher) throw new LaunchError(this.mode === 'demo' ? 'Launches are off in the demo.' : 'Launches are not open yet.');
     const input = validate(body);
     const out = await this.launcher.prepare(input);
     this.registry.addCoin({
       mint: out.mint, name: input.name, symbol: input.symbol.toUpperCase(), description: input.description, image: out.image, uri: out.uri,
       website: input.website || null, twitter: input.twitter || null, telegram: input.telegram || null,
-      launcher: input.launcher, created_at: Date.now(), last_valid: out.lastValid, dev_buy: String(input.devBuy), venue: 'meteora',
-      config: this.launcher.meteora.config.toBase58(),
+      launcher: input.launcher, created_at: Date.now(), last_valid: out.lastValid, dev_buy: String(input.devBuy), venue: 'pump',
     });
     this.listCache = null;
     return { mint: out.mint, tx: out.tx };
@@ -302,8 +308,8 @@ export class Launchpad {
     const sum = (k: 'paidOut' | 'paidCallouts' | 'feesSol' | 'toPlatformSol' | 'callouts') => coins.reduce((n, c) => n + c[k], 0);
     const v = {
       site: config.siteName, xUrl: config.xUrl, canLaunch: this.canLaunch, mode: this.mode, feeSol: launchpad.feeSol, maxDevBuySol: launchpad.maxDevBuySol,
-      /** The fee on every buy and sell, in percent, and the part of it Meteora keeps. */
-      tradeFeePct: meteoraSettings.feeBps / 100, protocolPct: PROTOCOL_PCT,
+      /** Where new coins launch, and the fee on every buy and sell that reaches their voices, in percent. */
+      venue: 'pump' as const, tradeFeePct: this.pumpFeePct,
       /** How far the louder channel's gain can go, and over how many hours voices are counted. */
       sideSwing: baseRules.sideSwing, sideWindowHours: baseRules.sideWindowHours, sidePrior: baseRules.sidePrior,
       split: baseSplit, platform: coins.find((c) => c.platform) ?? null,
@@ -328,7 +334,9 @@ export class Launchpad {
       coin: { ...publicCoin(r.coin), platform },
       sol: this.sol(r),
       platformSymbol: this.platformMint ? this.running.get(this.platformMint)?.coin.symbol ?? null : null,
-      tradeFeePct: r.coin.venue === 'meteora' ? meteoraSettings.feeBps / 100 : null,
+      tradeFeePct: r.coin.venue === 'meteora' ? meteoraSettings.feeBps / 100 : this.pumpFeePct,
+      /** On Meteora coins, the part of the fee Meteora keeps. pump.fun's creator fee reaches the wallet whole. */
+      protocolPct: r.coin.venue === 'meteora' ? PROTOCOL_PCT : 0,
       state: snapshot(r.engine, this.mode, r.coin.created_at, build, { coin: { mint, symbol: r.coin.symbol, xUrl: r.coin.twitter ?? '', venue: r.coin.venue }, split: splitFor(platform) }),
     };
   }

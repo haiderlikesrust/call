@@ -1,8 +1,8 @@
 # Reading pump.fun callouts
 
-How Tug finds, reads and judges callouts on a coin's pump.fun page (the left channel), written so another project
+How Loudr finds, reads and judges callouts on a coin's pump.fun page (the left channel), written so another project
 can do exactly the same. pump.fun shows callouts for any Solana coin, not only ones launched there, so this works
-for coins that trade on Meteora. The right channel, FOMO theses, is in [FOMO_THESES.md](FOMO_THESES.md).
+for coins that trade elsewhere, like the ones Loudr launched on Meteora. The right channel, FOMO theses, is in [FOMO_THESES.md](FOMO_THESES.md).
 Everything here was checked against the live APIs on 2026-11-29. None of these endpoints is a documented public
 API: they are what pump.fun's and gmgn's own sites call, and they can change without notice. Re-check the shapes
 below before relying on them.
@@ -116,7 +116,7 @@ Facts that shape how it must be read:
   update. A new update on yesterday's callout stays where yesterday's callout is, often on a later page.
 * **Holders only.** A wallet that sold is gone from the feed, and comes back if it buys again.
 * `updatesLimit` can be at most **20**; 25 and above answer `400`. Each callout carries its latest
-  `min(updatesLimit, updateCount)` updates. Tug asks for 10, plenty when the feed is read every 10 seconds; a
+  `min(updatesLimit, updateCount)` updates. Loudr asks for 10, plenty when the feed is read every 10 seconds; a
   reader that polls less often should ask for 20.
 * Case differs between fields: `accountKind` is lowercase (`"person"`, `"group"`), `profile.kind` is uppercase
   (`"PERSON"`). Compare case-insensitively.

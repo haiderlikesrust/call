@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ago, clock, compact, fmt, pct, share, short, sol, usd, useEased, useNow, usePoll, type CoinList, type LaunchpadView, type PublicCallout, type Snapshot } from './live.ts';
 import { onLink } from './route.ts';
-import { Avatar, Balance, CHANNEL, CoinImage, Empty, Logo, SplitBar, XLogo, gainText, side, who } from './ui.tsx';
+import { Avatar, Balance, CHANNEL, CoinArt, CoinImage, Empty, Logo, SplitBar, XLogo, gainText, side, who } from './ui.tsx';
 
 const WHY: Record<string, string> = {
   'before-start': 'made before the coin launched', excluded: 'team wallet', dev: 'the dev cannot earn', group: 'squad callout',
@@ -18,7 +18,7 @@ export function CoinPage({ mint, list }: { mint: string; list: CoinList | null }
   const { data, error, status } = usePoll<LaunchpadView>(`/api/coins/${mint}`, 4_000);
   if (!data) {
     return (
-      <main className="wrap section">
+      <main className="solo">
         <a className="back" href="/" onClick={onLink}>← All coins</a>
         <Empty>{status === 404 ? 'No coin by that address was launched here.' : error ?? 'Loading the coin…'}</Empty>
       </main>
@@ -26,7 +26,7 @@ export function CoinPage({ mint, list }: { mint: string; list: CoinList | null }
   }
   if ('pending' in data) {
     return (
-      <main className="wrap section">
+      <main className="solo">
         <a className="back" href="/" onClick={onLink}>← All coins</a>
         <div className="coin-head"><CoinImage coin={data.coin} size={96} /><div className="coin-head-main"><h1>{data.coin.name}</h1><p className="coin-meta"><span className="chip">${data.coin.symbol}</span></p></div></div>
         <Empty>Waiting for the launch to land on Solana. This page fills in by itself the moment it does.</Empty>
@@ -39,58 +39,60 @@ export function CoinPage({ mint, list }: { mint: string; list: CoinList | null }
 function Coin({ data, list }: { data: Live; list: CoinList | null }) {
   const s = data.state;
   return (
-    <main>
+    <main className="coin-page">
       <Header data={data} />
-      <section className="wrap sum">
-        <PotCard data={s} />
-        <Channels data={s} />
-        <Burns data={s} />
-      </section>
-      <section className="wrap cols">
-        <Feed data={s} />
-        <div className="col">
-          <Fees data={data} platformSymbol={data.platformSymbol ?? list?.platform?.symbol ?? null} protocolPct={list?.protocolPct ?? null} />
-          <Board data={s} />
+      <div className="coin-cols">
+        <div className="coin-main">
+          <Channels data={s} />
+          <Feed data={s} />
+          <Queue data={s} />
         </div>
-      </section>
-      <Queue data={s} />
+        <div className="coin-side">
+          <PotCard data={s} />
+          <Board data={s} />
+          <Burns data={s} />
+          <Fees data={data} platformSymbol={data.platformSymbol ?? list?.platform?.symbol ?? null} />
+        </div>
+      </div>
       <Rules data={s} />
     </main>
   );
 }
 
+/** The coin's banner: its own art, softly blurred behind its name, with the ways to take part right under it. */
 function Header({ data }: { data: Live }) {
   const c = data.coin;
   const [copied, setCopied] = useState(false);
   const copy = async () => { try { await navigator.clipboard.writeText(c.mint); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* still selectable */ } };
   const meteora = c.venue === 'meteora';
   return (
-    <section className="wrap coin-top">
-      <a className="back" href="/" onClick={onLink}>← All coins</a>
-      <div className="coin-head">
-        <CoinImage coin={c} size={104} />
-        <div className="coin-head-main">
-          <div className="coin-title">
+    <header className="coin-hero">
+      <div className="coin-hero-bg" aria-hidden="true"><CoinArt coin={c} /></div>
+      <div className="coin-hero-in">
+        <a className="back" href="/" onClick={onLink}>← All coins</a>
+        <div className="coin-head">
+          <CoinImage coin={c} size={112} />
+          <div className="coin-head-main">
+            <p className="coin-meta">
+              {c.platform && <span className="tag tag-platform">platform coin</span>}
+              <span className="chip">${c.symbol}</span>
+              <button className="chip mono" onClick={copy} title="Copy the address">{copied ? 'Copied' : short(c.mint)}</button>
+              <span className="chip">{meteora ? 'Meteora' : 'pump.fun'}{data.tradeFeePct ? ` · ${share(data.tradeFeePct)} per trade` : ''}</span>
+            </p>
             <h1>{c.name}</h1>
-            {c.platform && <span className="tag tag-platform">platform coin</span>}
+            {c.description && <p className="coin-desc">{c.description}</p>}
           </div>
-          <p className="coin-meta">
-            <span className="chip">${c.symbol}</span>
-            <button className="chip mono" onClick={copy} title="Copy the address">{copied ? 'Copied' : short(c.mint)}</button>
-            <span className="chip">{meteora ? `Meteora${data.tradeFeePct ? ` · ${share(data.tradeFeePct)} per trade` : ''}` : 'pump.fun'}</span>
-          </p>
-          {c.description && <p className="coin-desc">{c.description}</p>}
+        </div>
+        <div className="coin-actions">
+          <a className="btn btn-big btn-soft" href={`https://pump.fun/coin/${c.mint}`} target="_blank" rel="noreferrer"><Logo p="pump" size={30} />Call it out on pump.fun</a>
+          <a className="btn btn-big btn-soft" href="https://fomo.family" target="_blank" rel="noreferrer"><Logo p="fomo" size={30} />Write a thesis on FOMO</a>
+          <a className="btn btn-big" href={meteora ? `https://jup.ag/swap/SOL-${c.mint}` : `https://pump.fun/coin/${c.mint}`} target="_blank" rel="noreferrer">Trade</a>
+          {c.twitter && <a className="btn btn-big btn-ghost btn-icon" href={c.twitter} target="_blank" rel="noreferrer" aria-label="On X"><XLogo /></a>}
+          {c.telegram && <a className="btn btn-big btn-ghost" href={c.telegram} target="_blank" rel="noreferrer">Telegram</a>}
+          {c.website && <a className="btn btn-big btn-ghost" href={c.website} target="_blank" rel="noreferrer">Website</a>}
         </div>
       </div>
-      <div className="row coin-actions">
-        <a className="btn btn-big btn-soft" href={`https://pump.fun/coin/${c.mint}`} target="_blank" rel="noreferrer"><Logo p="pump" size={30} />Call it out on pump.fun</a>
-        <a className="btn btn-big btn-soft" href="https://fomo.family" target="_blank" rel="noreferrer"><Logo p="fomo" size={30} />Write a thesis on FOMO</a>
-        <a className="btn btn-big" href={meteora ? `https://jup.ag/swap/SOL-${c.mint}` : `https://pump.fun/coin/${c.mint}`} target="_blank" rel="noreferrer">Trade</a>
-        {c.twitter && <a className="btn btn-big btn-ghost btn-icon" href={c.twitter} target="_blank" rel="noreferrer" aria-label="On X"><XLogo /></a>}
-        {c.telegram && <a className="btn btn-big btn-ghost" href={c.telegram} target="_blank" rel="noreferrer">Telegram</a>}
-        {c.website && <a className="btn btn-big btn-ghost" href={c.website} target="_blank" rel="noreferrer">Website</a>}
-      </div>
-    </section>
+    </header>
   );
 }
 
@@ -113,7 +115,7 @@ function PotCard({ data }: { data: Snapshot }) {
     return () => clearTimeout(t);
   }, [data.feed]);
   return (
-    <div className="panel">
+    <div className="panel pot-card">
       <p className="label">Reward pot</p>
       <p className="big">{usd(reward)}<small>USDC</small></p>
       <div className="pops" aria-hidden="true">
@@ -145,7 +147,7 @@ function Channels({ data }: { data: Snapshot }) {
         {s.on && <span className="live-tag"><i className="live-dot" />live</span>}
       </div>
       <Balance gain={s.gain} on={s.on} ends={(
-        <p className="bal-ends">
+        <p className="meter-ends">
           <span><Logo p="pump" size={22} /><b>{gainText(s.gain.pump)}</b>{fmt(s.voices.pump)} {s.voices.pump === 1 ? 'caller' : 'callers'}</span>
           <span>{fmt(s.voices.fomo)} {s.voices.fomo === 1 ? 'writer' : 'writers'}<b>{gainText(s.gain.fomo)}</b><Logo p="fomo" size={22} /></span>
         </p>
@@ -179,7 +181,7 @@ function Burns({ data }: { data: Snapshot }) {
   );
 }
 
-function Fees({ data, platformSymbol, protocolPct }: { data: Live; platformSymbol: string | null; protocolPct: number | null }) {
+function Fees({ data, platformSymbol }: { data: Live; platformSymbol: string | null }) {
   const c = data.coin;
   return (
     <div className="panel">
@@ -192,7 +194,9 @@ function Fees({ data, platformSymbol, protocolPct }: { data: Live; platformSymbo
           : <div><dt>Sent to {platformSymbol ? `$${platformSymbol}` : 'platform'}</dt><dd>{sol(data.sol.toPlatform)}</dd></div>}
       </dl>
       <p className="panel-note">
-        {data.tradeFeePct ? `Every buy and sell pays ${share(data.tradeFeePct)}${protocolPct ? `, of which Meteora keeps ${share(protocolPct)}` : ''}. ` : ''}
+        {data.tradeFeePct ? (c.venue === 'meteora'
+          ? `Every buy and sell pays ${share(data.tradeFeePct)}${data.protocolPct ? `, of which Meteora keeps ${share(data.protocolPct)}` : ''}. `
+          : `Every buy and sell pays pump.fun's creator fee, ${share(data.tradeFeePct)}, into this coin's own vault. `) : ''}
         Fees arrive in SOL and are swapped to USDC before anyone is paid.
       </p>
     </div>
@@ -217,7 +221,7 @@ function Feed({ data }: { data: Snapshot }) {
         </AnimatePresence>
         {data.feed.length === 0 && <li className="feed-empty">Nothing yet. Call it out on pump.fun or write a thesis on FOMO, and it shows up here within seconds.</li>}
       </ol>
-      <p className="flow"><span><b>1</b>Bag checked on-chain</span><span><b>2</b>Held for {demo ? 'a few seconds' : minutes(data.rules.holdMinutes)}</span><span><b>3</b>In line, oldest first</span><span><b>4</b>Paid in USDC</span></p>
+      <p className="stages"><span><b>1</b>Bag checked on-chain</span><span><b>2</b>Held for {demo ? 'a few seconds' : minutes(data.rules.holdMinutes)}</span><span><b>3</b>In line, oldest first</span><span><b>4</b>Paid in USDC</span></p>
     </div>
   );
 }
@@ -268,8 +272,8 @@ function Queue({ data }: { data: Snapshot }) {
   const now = useNow();
   if (!data.queue.length) return null;
   return (
-    <section className="wrap section-tight" id="queue">
-      <h2>{data.queue.length} waiting to be paid</h2>
+    <section className="panel" id="queue">
+      <p className="label">{data.queue.length} waiting to be paid</p>
       <ol className="tickets">
         <AnimatePresence initial={false}>
           {data.queue.slice(0, 9).map((c) => (
@@ -300,7 +304,7 @@ function Rules({ data }: { data: Snapshot }) {
     ['Leave it up', 'Removing the post before payout gives up the reward. The launcher can never earn.'],
   ];
   return (
-    <section className="wrap section-tight" id="rules">
+    <section id="rules">
       <div className="panel rules">
         <div>
           <h2>What one post pays</h2>

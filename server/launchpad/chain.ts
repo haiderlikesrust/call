@@ -3,9 +3,9 @@
 // have spent. Every coin pays from the same wallet without ever touching another coin's money.
 //
 // Money moves in two steps, each written down before it is sent:
-//   1. claim: the coin's trading fees (SOL) move into the wallet: from its Meteora bonding curve, and after it
-//      graduates from the locked position in its Meteora pool. (A coin launched before the move to Meteora
-//      claims from its pump.fun fee-sharing vault, as it always did.) The platform share of what arrived belongs
+//   1. claim: the coin's trading fees (SOL) move into the wallet: a pump.fun coin's from its own fee-sharing vault,
+//      on the curve and after graduation. (A coin launched while the site was on Meteora claims from its bonding
+//      curve, and after graduation from the locked position in its Meteora pool.) The platform share of what arrived belongs
 //      to the platform coin from then on.
 //   2. swap: once the coin is owed enough SOL, Jupiter swaps it to USDC. The USDC it made is the coin's.
 // The engine then splits that USDC between callers and the buyback, exactly as it always has.
@@ -121,7 +121,7 @@ export class LaunchChain extends SolanaChain {
     return this.sendClaim(ixs, amount);
   }
 
-  /** A coin launched on pump.fun before the move: its creator fees, from its own fee-sharing vault. */
+  /** A pump.fun coin: its creator fees, from its own fee-sharing vault, on the curve or after graduation. */
   private async collectPump(): Promise<Outcome | null> {
     const me = this.me();
     const online = new OnlinePumpSdk(this.conn as never);

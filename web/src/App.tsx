@@ -25,23 +25,21 @@ export function App() {
 }
 
 function Nav({ list, stale, page }: { list: CoinList | null; stale: boolean; page: string }) {
-  const name = list?.site ?? 'Tug';
+  const name = list?.site ?? 'Loudr';
   const platform = list?.platform;
   return (
-    <header className="nav">
-      <div className="wrap">
-        <div className="nav-in">
-          <a className="brand" href="/" onClick={onLink} aria-label={`${name} home`}><Wordmark size={20} name={name} /></a>
-          <nav aria-label="Pages">
-            <a href="/#coins" className={page === 'home' ? 'here' : undefined}>Coins</a>
-            <a href="/#how">How it works</a>
-            {platform && <a href={`/coin/${platform.mint}`} onClick={onLink} className={page === 'coin' && location.pathname.includes(platform.mint) ? 'here' : undefined}>${platform.symbol}</a>}
-          </nav>
-          <div className="nav-end">
-            {stale && <button className="btn btn-ghost" onClick={() => location.reload()}>New version, reload</button>}
-            {list?.xUrl && <a className="btn btn-ghost btn-icon" href={list.xUrl} target="_blank" rel="noreferrer" aria-label="On X"><XLogo /></a>}
-            <a className="btn" href="/launch" onClick={onLink}>Launch a coin</a>
-          </div>
+    <header className="bar">
+      <div className="bar-in">
+        <a className="brand" href="/" onClick={onLink} aria-label={`${name} home`}><Wordmark size={19} name={name} /></a>
+        <nav aria-label="Pages">
+          <a href="/#coins" className={page === 'home' ? 'here' : undefined}>Coins</a>
+          <a href="/#how">How it works</a>
+          {platform && <a href={`/coin/${platform.mint}`} onClick={onLink} className={page === 'coin' && location.pathname.includes(platform.mint) ? 'here' : undefined}>${platform.symbol}</a>}
+        </nav>
+        <div className="bar-end">
+          {stale && <button className="btn btn-ghost" onClick={() => location.reload()}>New version, reload</button>}
+          {list?.xUrl && <a className="btn btn-ghost btn-icon" href={list.xUrl} target="_blank" rel="noreferrer" aria-label="On X"><XLogo /></a>}
+          <a className={`btn ${page === 'launch' ? 'btn-ghost' : ''}`} href="/launch" onClick={onLink}>Launch a coin</a>
         </div>
       </div>
     </header>
@@ -49,22 +47,19 @@ function Nav({ list, stale, page }: { list: CoinList | null; stale: boolean; pag
 }
 
 function Footer({ list }: { list: CoinList | null }) {
-  const name = list?.site ?? 'Tug';
+  const name = list?.site ?? 'Loudr';
   return (
     <footer className="foot">
-      <div className="wrap">
-        <div className="foot-in">
-          <div className="foot-brand"><a className="brand" href="/" onClick={onLink} aria-label={`${name} home`}><Wordmark size={17} name={name} /></a><span>Two crowds, one pot, paid in USDC.</span></div>
-          <div className="foot-links">
-            <a href="/launch" onClick={onLink}>Launch a coin</a>
-            <a href="/#how">How it works</a>
-            {list?.xUrl && <a href={list.xUrl} target="_blank" rel="noreferrer">X</a>}
-            <a href="https://pump.fun" target="_blank" rel="noreferrer">pump.fun</a>
-            <a href="https://fomo.family" target="_blank" rel="noreferrer">FOMO</a>
-            <a href="https://www.meteora.ag" target="_blank" rel="noreferrer">Meteora</a>
-          </div>
-          <p className="legal">Coins launched here trade on Meteora. {name} is not made by, affiliated with or endorsed by Meteora, pump.fun, FOMO or gmgn; their names and logos belong to them. Rewards come from trading fees: they can be zero and are never guaranteed. Memecoins can go to zero. Nothing here is financial advice.</p>
+      <div className="foot-in">
+        <div className="foot-brand"><a className="brand" href="/" onClick={onLink} aria-label={`${name} home`}><Wordmark size={16} name={name} /></a><span>Get loud, get paid, in USDC.</span></div>
+        <div className="foot-links">
+          <a href="/launch" onClick={onLink}>Launch a coin</a>
+          <a href="/#how">How it works</a>
+          {list?.xUrl && <a href={list.xUrl} target="_blank" rel="noreferrer">X</a>}
+          <a href="https://pump.fun" target="_blank" rel="noreferrer">pump.fun</a>
+          <a href="https://fomo.family" target="_blank" rel="noreferrer">FOMO</a>
         </div>
+        <p className="legal">Coins launched here trade on pump.fun; a few early ones trade on Meteora. {name} is not made by, affiliated with or endorsed by Meteora, pump.fun, FOMO or gmgn; their names and logos belong to them. Rewards come from trading fees: they can be zero and are never guaranteed. Memecoins can go to zero. Nothing here is financial advice.</p>
       </div>
     </footer>
   );

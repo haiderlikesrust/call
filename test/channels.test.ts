@@ -332,7 +332,7 @@ test('a thesis removed before its hold ends is not paid', async () => {
 });
 
 test('a ledger from before the second channel opens as all pump.fun callouts at 1x', () => {
-  const path = join(mkdtempSync(join(tmpdir(), 'tug-')), 'old.db');
+  const path = join(mkdtempSync(join(tmpdir(), 'loudr-')), 'old.db');
   const old = new DatabaseSync(path);
   old.exec(`CREATE TABLE callouts (
     id TEXT PRIMARY KEY, callout_id TEXT, wallet TEXT NOT NULL, user_hash TEXT NOT NULL,
